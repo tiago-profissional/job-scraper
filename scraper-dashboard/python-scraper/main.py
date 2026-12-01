@@ -1,3 +1,5 @@
+import pymysql
+
 from scraper.models.job import NormalizedJob
 from scraper.normalization.job_normalizer import normalize_job
 from scraper.sources.ashby import AshbyAdapter
@@ -17,7 +19,12 @@ from scraper.storage.json_store import (
     persist_raw,
     utc_now,
 )
-from scraper.storage.mysql_store import cleanup_dead_jobs, persist_jobs_to_mysql
+from scraper.storage.mysql_store import (
+    cleanup_dead_jobs,
+    get_approved_signatures,
+    get_blocked_url_hashes,
+    persist_jobs_to_mysql,
+)
 from scraper.validation.job_validator import validate_job
 
 
@@ -36,6 +43,14 @@ def main() -> None:
 
     total_valid_jobs: list[NormalizedJob] = []
     now = utc_now()
+    try:
+        blocked_hashes = get_blocked_url_hashes()
+        approved_signatures = get_approved_signatures()
+    except pymysql.MySQLError:
+        print("URL cache unavailable; continuing without cached blocks or signatures.")
+        blocked_hashes = set()
+        approved_signatures = []
+    domain_failures: dict[str, int] = {}
 
     for adapter in adapters:
         print(f"\n--- Running adapter: {adapter.source_slug} ---")
@@ -48,7 +63,12 @@ def main() -> None:
         for item in items:
             raw_job = adapter.parse(adapter.fetch(item))
             normalized = normalize_job(raw_job)
-            reasons = validate_job(normalized)
+            reasons = validate_job(
+                normalized,
+                blocked_hashes=blocked_hashes,
+                approved_signatures=approved_signatures,
+                domain_failures=domain_failures,
+            )
 
             if not reasons:
                 valid_jobs.append(normalized)

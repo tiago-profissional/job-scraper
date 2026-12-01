@@ -19,6 +19,9 @@ def test_ensure_schema_widens_existing_external_id_column():
     _ensure_schema(cursor)
 
     executed_sql = [call.args[0] for call in cursor.execute.call_args_list]
+    assert any("CREATE TABLE IF NOT EXISTS scraper_url_cache" in sql for sql in executed_sql)
+    assert any("CREATE TABLE IF NOT EXISTS quarantine_jobs" in sql for sql in executed_sql)
+    assert any("CREATE TABLE IF NOT EXISTS blocked_signatures" in sql for sql in executed_sql)
     assert (
         "ALTER TABLE jobs MODIFY COLUMN external_id VARCHAR(255) NULL"
         in executed_sql

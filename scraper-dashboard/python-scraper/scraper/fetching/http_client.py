@@ -1,11 +1,19 @@
+import hashlib
 import json
 import re
 import time
+from collections.abc import Mapping, Sequence
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+MAX_DOMAIN_FAILURES = 5
+
+
+def hash_url(url: str) -> str:
+    """Returns the stable cache key for an exact URL."""
+    return hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
 
 
 def _request_json(
@@ -377,8 +385,42 @@ def check_url_alive(
     source: str | None = None,
     *,
     require_job_posting: bool = True,
+    blocked_hashes: set[str] | None = None,
+    approved_signatures: Sequence[Mapping[str, object]] | None = None,
+    domain_failures: dict[str, int] | None = None,
 ) -> tuple[bool, str]:
     """Verifica disponibilidade/soft 404 e, opcionalmente, sinais de uma página de vaga."""
+    if blocked_hashes and hash_url(url) in blocked_hashes:
+        return False, "blocked_url_hash"
+
+    try:
+        domain = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        domain = ""
+    if domain and domain_failures and domain_failures.get(domain, 0) >= MAX_DOMAIN_FAILURES:
+        return False, "domain_failure_limit"
+
+    result = _check_url_alive_response(
+        url,
+        source,
+        require_job_posting=require_job_posting,
+        approved_signatures=approved_signatures,
+    )
+    if domain and domain_failures is not None:
+        if result[0]:
+            domain_failures.pop(domain, None)
+        else:
+            domain_failures[domain] = domain_failures.get(domain, 0) + 1
+    return result
+
+
+def _check_url_alive_response(
+    url: str,
+    source: str | None,
+    *,
+    require_job_posting: bool,
+    approved_signatures: Sequence[Mapping[str, object]] | None,
+) -> tuple[bool, str]:
     try:
         response = httpx.get(
             url,
@@ -404,6 +446,37 @@ def check_url_alive(
             return False, "soft_404_title_error"
 
         visible_text = _extract_visible_text(response.text)
+        parts = urlsplit(str(response.url))
+        domain_and_path = f"{parts.hostname or ''}{parts.path}".lower()
+        for signature in approved_signatures or ():
+            pattern_type = str(signature.get("pattern_type", "")).lower()
+            pattern_value = signature.get("pattern_value")
+            if not isinstance(pattern_value, str) or not pattern_value:
+                continue
+            pattern_value = pattern_value.lower()
+            signature_domain = signature.get("domain")
+            if isinstance(signature_domain, str):
+                signature_domain = signature_domain.lower()
+            domain_matches = (
+                not isinstance(signature_domain, str)
+                or not signature_domain
+                or parts.hostname == signature_domain
+                or (parts.hostname or "").endswith("." + signature_domain)
+            )
+            hostname = (parts.hostname or "").lower()
+            if pattern_type == "domain" and (
+                hostname == pattern_value or hostname.endswith("." + pattern_value)
+            ):
+                return False, "soft_404_learned_signature"
+            if pattern_type == "path" and domain_matches and pattern_value in domain_and_path:
+                return False, "soft_404_learned_signature"
+            if (
+                domain_matches
+                and pattern_type in {"text", "visible_text"}
+                and pattern_value in visible_text
+            ):
+                return False, "soft_404_learned_signature"
+
         for indicator in EXPIRED_INDICATORS:
             if indicator in visible_text:
                 return False, "soft_404_expired_job"

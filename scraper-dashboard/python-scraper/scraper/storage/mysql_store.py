@@ -13,7 +13,11 @@ try:
 except ImportError:
     pass
 
-from scraper.fetching.http_client import check_github_issue_job_posting, check_url_alive
+from scraper.fetching.http_client import (
+    check_github_issue_job_posting,
+    check_url_alive,
+    hash_url,
+)
 from scraper.models.job import NormalizedJob
 from scraper.normalization.job_normalizer import (
     extract_external_apply_url,
@@ -28,6 +32,7 @@ CONFIRMED_DEAD_PREFIXES = (
     "soft_404_title_error",
     "soft_404_no_job_signals",
     "soft_404_thin_or_empty_page",
+    "soft_404_learned_signature",
     "soft_404_redirected_to_listing",
     "soft_404_redirected_to_search",
     "soft_404_adzuna_redirect",
@@ -141,6 +146,166 @@ def _ensure_schema(cursor) -> None:
     cursor.execute("SHOW INDEX FROM jobs WHERE Column_name = 'content_hash' AND Non_unique = 0")
     if not cursor.fetchone():
         cursor.execute("ALTER TABLE jobs ADD UNIQUE INDEX idx_jobs_content_hash (content_hash)")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS scraper_url_cache (
+            url_hash CHAR(64) PRIMARY KEY,
+            url TEXT NOT NULL,
+            domain VARCHAR(255) NULL,
+            status VARCHAR(32) NOT NULL,
+            http_code SMALLINT NULL,
+            fail_count INT NOT NULL DEFAULT 0,
+            retry_after DATETIME NULL,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS quarantine_jobs (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            source VARCHAR(50) NOT NULL,
+            url TEXT NOT NULL,
+            domain VARCHAR(255) NULL,
+            quarantine_reason VARCHAR(100) NOT NULL,
+            clean_text TEXT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'pending',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_quarantine_url_status (url(255), status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS blocked_signatures (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            domain VARCHAR(255) NULL,
+            pattern_type VARCHAR(32) NOT NULL,
+            pattern_value TEXT NOT NULL,
+            confidence DECIMAL(5, 4) NULL,
+            approved BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_blocked_signatures_approved (approved)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """)
+
+
+def get_blocked_url_hashes() -> set[str]:
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute("""
+                SELECT url_hash
+                FROM scraper_url_cache
+                WHERE status IN ('processed', 'dead')
+                   OR (status = 'quarantine' AND retry_after > UTC_TIMESTAMP())
+            """)
+            return {row[0] for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def upsert_url_status(url: str, status: str, http_code: int | None) -> None:
+    parts = urlsplit(url)
+    if http_code in {404, 410}:
+        status = "dead"
+
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                """
+                INSERT INTO scraper_url_cache (
+                    url_hash, url, domain, status, http_code, fail_count,
+                    retry_after, updated_at
+                ) VALUES (
+                    %s, %s, %s, %s, %s,
+                    IF(%s = 'processed', 0, 1),
+                    CASE
+                        WHEN %s IN ('processed', 'dead') THEN NULL
+                        ELSE DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR)
+                    END,
+                    UTC_TIMESTAMP()
+                )
+                ON DUPLICATE KEY UPDATE
+                    retry_after = CASE
+                        WHEN VALUES(status) IN ('processed', 'dead') THEN NULL
+                        WHEN fail_count = 0 THEN DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR)
+                        WHEN fail_count = 1 THEN DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY)
+                        ELSE DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY)
+                    END,
+                    status = VALUES(status),
+                    http_code = VALUES(http_code),
+                    fail_count = CASE
+                        WHEN VALUES(status) = 'processed' THEN 0
+                        ELSE fail_count + 1
+                    END,
+                    updated_at = UTC_TIMESTAMP()
+                """,
+                (
+                    hash_url(url),
+                    url,
+                    parts.hostname,
+                    status,
+                    http_code,
+                    status,
+                    status,
+                ),
+            )
+    finally:
+        connection.close()
+
+
+def get_approved_signatures() -> list[dict[str, object]]:
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute("""
+                SELECT domain, pattern_type, pattern_value, confidence
+                FROM blocked_signatures
+                WHERE approved = 1
+            """)
+            return [
+                {
+                    "domain": row[0],
+                    "pattern_type": row[1],
+                    "pattern_value": row[2],
+                    "confidence": row[3],
+                }
+                for row in cursor.fetchall()
+            ]
+    finally:
+        connection.close()
+
+
+def enqueue_quarantine(
+    source: str,
+    url: str,
+    reason: str,
+    clean_text: str,
+) -> None:
+    parts = urlsplit(url)
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                """
+                INSERT INTO quarantine_jobs (
+                    source, url, domain, quarantine_reason, clean_text, status
+                )
+                SELECT %s, %s, %s, %s, %s, 'pending'
+                FROM DUAL
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM quarantine_jobs
+                    WHERE url = %s AND status = 'pending'
+                )
+                """,
+                (source, url, parts.hostname, reason, clean_text, url),
+            )
+    finally:
+        connection.close()
 
 
 def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
