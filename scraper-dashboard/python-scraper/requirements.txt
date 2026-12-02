@@ -37,5 +37,6 @@ wsproto==1.2.0
 
 pymysql
 python-dotenv
+google-genai
 
 

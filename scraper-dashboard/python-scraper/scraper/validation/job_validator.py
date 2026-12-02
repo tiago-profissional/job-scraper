@@ -1,18 +1,27 @@
+import html
 import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from scraper.fetching.http_client import check_url_alive, is_github_issue_job_posting
+from scraper.fetching.job_scope import matches_target_scope
 from scraper.models.job import NormalizedJob, WorkMode
 from scraper.normalization.job_normalizer import (
     extract_external_apply_url,
     is_github_url,
 )
+from scraper.storage.mysql_store import enqueue_quarantine, upsert_url_status
 
 ALLOWED_DOMAINS = {
     "adzuna": ("adzuna.com.br",),
     "remotive": ("remotive.com",),
     "arbeitnow": ("arbeitnow.com", "github.com"),
+    "greenhouse": ("greenhouse.io",),
+    "ashby": ("ashbyhq.com",),
+    "jooble": ("*",),
+    "serpapi": ("*",),
+    "loopcv": ("*",),
+    "theirstack": ("*",),
     "github": ("github.com",),
 }
 
@@ -46,41 +55,6 @@ GERMAN_RECRUITMENT_WORDS = (
     "standort",
 )
 
-REMOTE_HINTS = (
-    "remote",
-    "remoto",
-    "home office",
-    "anywhere",
-    "worldwide",
-    "latam",
-    "latin america",
-    "américa latina",
-    "americas",
-)
-
-BRAZIL_HINTS = (
-    "brasil",
-    "brazil",
-    "ceará",
-    "ceara",
-    "fortaleza",
-    "recife",
-    "salvador",
-    "natal",
-    "joão pessoa",
-    "maceió",
-    "teresina",
-    "são luís",
-    "aracaju",
-    "são paulo",
-    "rio de janeiro",
-    "belo horizonte",
-    "curitiba",
-    "porto alegre",
-    "florianópolis",
-    "brasília",
-)
-
 FOREIGN_ONLY_RESTRICTIONS = (
     "us only",
     "usa only",
@@ -92,11 +66,50 @@ FOREIGN_ONLY_RESTRICTIONS = (
     "canada only",
 )
 
+AMBIGUOUS_SOFT_404_REASONS = {
+    "soft_404_no_job_signals",
+    "soft_404_thin_or_empty_page",
+}
+
 
 def _to_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _clean_quarantine_text(text: str) -> str:
+    without_scripts = re.sub(
+        r"<(script|style)\b[^>]*>.*?</\1>",
+        " ",
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    without_tags = re.sub(r"<[^>]+>", " ", without_scripts)
+    return re.sub(r"\s+", " ", html.unescape(without_tags)).strip()[:3000]
+
+
+def _cache_validation_failure(
+    source: str,
+    url: str,
+    reason: str,
+    clean_text: str,
+) -> None:
+    if reason in {"blocked_url_hash", "domain_failure_limit"}:
+        return
+
+    http_code = None
+    match = re.match(r"dead_link_(\d+)$", reason)
+    if match:
+        http_code = int(match.group(1))
+
+    if reason in AMBIGUOUS_SOFT_404_REASONS:
+        upsert_url_status(url, "quarantine", http_code)
+        enqueue_quarantine(source, url, reason, _clean_quarantine_text(clean_text))
+    elif http_code in {404, 410} or reason.startswith("soft_404_"):
+        upsert_url_status(url, "dead", http_code)
+    else:
+        upsert_url_status(url, "quarantine", http_code)
 
 
 def _domain_allowed(host: str, allowed: tuple[str, ...]) -> bool:
@@ -142,14 +155,18 @@ def _is_outside_target_scope(job: NormalizedJob) -> bool:
     if any(restriction in location_text for restriction in FOREIGN_ONLY_RESTRICTIONS):
         return True
 
-    if any(br in location_text for br in BRAZIL_HINTS):
-        return False
-
-    is_remote = job.work_mode == WorkMode.REMOTE or any(r in location_text for r in REMOTE_HINTS)
+    target_text = f"{location_text} {job.description}"
+    is_remote = job.work_mode == WorkMode.REMOTE or matches_target_scope(target_text)
     return not is_remote
 
 
-def validate_job(job: NormalizedJob) -> list[str]:
+def validate_job(
+    job: NormalizedJob,
+    *,
+    blocked_hashes: set[str] | None = None,
+    approved_signatures: list[dict[str, object]] | None = None,
+    domain_failures: dict[str, int] | None = None,
+) -> list[str]:
     """Returns rejection reasons for a job. An empty list indicates a valid job."""
     reasons = []
 
@@ -204,9 +221,26 @@ def validate_job(job: NormalizedJob) -> list[str]:
             if not is_github_issue_job_posting(url):
                 reasons.append("github_issue_not_valid_job")
         else:
-            is_alive, error_reason = check_url_alive(url, source=job.source)
+            check_options = {}
+            if blocked_hashes is not None:
+                check_options["blocked_hashes"] = blocked_hashes
+            if approved_signatures is not None:
+                check_options["approved_signatures"] = approved_signatures
+            if domain_failures is not None:
+                check_options["domain_failures"] = domain_failures
+            is_alive, error_reason = check_url_alive(
+                url,
+                source=job.source,
+                **check_options,
+            )
             if not is_alive:
                 reasons.append(error_reason)
+                _cache_validation_failure(
+                    job.source,
+                    url,
+                    error_reason,
+                    job.description or "",
+                )
 
         target_apply_url = str(job.apply_url) if job.apply_url else None
         if (
@@ -220,7 +254,17 @@ def validate_job(job: NormalizedJob) -> list[str]:
                 job.apply_url = extracted_url
         elif (
             not target_apply_url
-            and job.source in {"adzuna", "remotive", "arbeitnow"}
+            and job.source in {
+                "adzuna",
+                "remotive",
+                "arbeitnow",
+                "greenhouse",
+                "ashby",
+                "jooble",
+                "serpapi",
+                "loopcv",
+                "theirstack",
+            }
             and not is_github_url(url)
         ):
             target_apply_url = url
@@ -245,17 +289,32 @@ def validate_job(job: NormalizedJob) -> list[str]:
                 )
                 if not apply_alive:
                     reasons.append(f"apply_{apply_error}")
+                    _cache_validation_failure(
+                        job.source,
+                        target_apply_url,
+                        apply_error,
+                        job.description or "",
+                    )
 
     return reasons
 
 
 def split_valid_invalid(
     jobs: list[NormalizedJob],
+    *,
+    blocked_hashes: set[str] | None = None,
+    approved_signatures: list[dict[str, object]] | None = None,
 ) -> tuple[list[NormalizedJob], list[tuple[NormalizedJob, list[str]]]]:
     """Separates valid from invalid jobs, preserving the specific rejection reasons."""
     valid, invalid = [], []
+    domain_failures: dict[str, int] = {}
     for job in jobs:
-        reasons = validate_job(job)
+        reasons = validate_job(
+            job,
+            blocked_hashes=blocked_hashes,
+            approved_signatures=approved_signatures,
+            domain_failures=domain_failures,
+        )
         if reasons:
             invalid.append((job, reasons))
         else:

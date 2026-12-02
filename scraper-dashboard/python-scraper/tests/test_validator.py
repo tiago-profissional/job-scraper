@@ -193,3 +193,35 @@ def test_split_valid_invalid():
     job, reasons = invalid[0]
     assert job is bad
     assert reasons == ["missing_title", "missing_company"]
+
+
+@patch("scraper.validation.job_validator.check_url_alive")
+@patch("scraper.validation.job_validator.upsert_url_status")
+@patch("scraper.validation.job_validator.enqueue_quarantine")
+def test_ambiguous_page_is_cleaned_and_enqueued_for_quarantine(
+    mock_enqueue,
+    mock_upsert,
+    mock_check_url,
+):
+    mock_check_url.return_value = (False, "soft_404_no_job_signals")
+    job = make_job(
+        description=(
+            "A sufficiently long job description to pass the initial validation "
+            "rules while ensuring ambiguous content can be examined."
+            "<script>discard this script</script>"
+            "<style>discard this style</style>"
+        ),
+    )
+
+    assert "soft_404_no_job_signals" in validate_job(job)
+
+    mock_upsert.assert_called_once_with(str(job.source_url), "quarantine", None)
+    mock_enqueue.assert_called_once()
+    assert mock_enqueue.call_args.args[:3] == (
+        job.source,
+        str(job.source_url),
+        "soft_404_no_job_signals",
+    )
+    clean_text = mock_enqueue.call_args.args[3]
+    assert len(clean_text) <= 3000
+    assert "discard this" not in clean_text

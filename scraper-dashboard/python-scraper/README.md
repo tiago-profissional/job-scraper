@@ -4,7 +4,14 @@ English documentation: [`README.en.md`](./README.en.md).
 
 Pipeline que coleta vagas de tecnologia, converte os dados das fontes para um formato comum, valida os registros e os salva em JSON e MySQL.
 
-## Fontes ativas
+## Recursos
+
+- **Coleta Multi-fonte**: Suporte extensível via adaptadores para Adzuna, Remotive, Arbeitnow, Greenhouse, Ashby, Jooble, SerpApi, LoopCV e TheirStack.
+- **Normalização Automática**: Padronização de títulos, modalidades de trabalho (`remote`, `hybrid`, `onsite`), senioridade, tecnologias e datas em UTC.
+- **Validação Rígida**: Filtro automático de registos sem título, empresa, descrição válida ou com URLs fora dos domínios autorizados.
+- **Deduplicação Inteligente**: Fusão em memória com algoritmo de chave primária composta (Fonte + ID externo, URL canónica sem parâmetros de rastreio `utm_*` e Hash SHA-256 do conteúdo).
+- **Armazenamento Seguro (Atomic JSON)**: Persistência transacional que impede a corrupção de ficheiros em caso de falhas durante a escrita.
+- **Resiliência e Paginação**: Suporte nativo a *exponential backoff*, *retries* automáticos para erros HTTP 429/5xx e limite configurável de páginas.
 
 O `main.py` executa estes adaptadores:
 
@@ -13,6 +20,12 @@ O `main.py` executa estes adaptadores:
 | Adzuna | `adzuna` | Busca vagas no Brasil; requer `ADZUNA_APP_ID` e `ADZUNA_APP_KEY`. |
 | Remotive | `remotive` | Busca vagas da categoria de desenvolvimento de software. |
 | Arbeitnow | `arbeitnow` | Consulta a API pública de vagas. |
+| Greenhouse | `greenhouse` | Consulta vagas públicas. |
+| Ashby | `ashby` | Consulta vagas públicas. |
+| Jooble | `jooble` | Requer `JOOBLE_API_KEY`. |
+| SerpApi | `serpapi` | Requer `SERPAPI_API_KEY`. |
+| LoopCV | `loopcv` | Requer `LOOPCV_API_KEY` e `LOOPCV_LOOP_ID`. |
+| TheirStack | `theirstack` | Requer `THEIRSTACK_API_KEY`. |
 
 O pipeline pode limitar resultados por página ou por fonte, conforme a implementação de cada adaptador. A presença de um cliente de API no código, por si só, não significa que a fonte esteja ativa: a lista de execução está em `main.py`.
 
@@ -67,3 +80,28 @@ Execute a suíte a partir da pasta `scraper-dashboard`:
 ```powershell
 python -m pytest .\python-scraper\tests
 ```
+
+## Estrutura
+
+```text
+python-scraper/
+├── data/
+│   ├── raw/          # Payloads originais das APIs
+│   └── processed/    # Vagas validadas e normalizadas em JSON
+├── scraper/
+│   ├── deduplication/# Algoritmos de deduplicação e fusão (merge)
+│   ├── fetching/     # Clientes HTTP resilientes (httpx)
+│   ├── models/       # Modelos de dados Pydantic (RawJob e NormalizedJob)
+│   ├── normalization/# Limpeza de HTML, parsing de datas e enums
+│   ├── sources/      # Adaptadores específicos de cada fonte (JobSourceAdapter)
+│   ├── storage/      # Persistência segura em UTF-8 com escrita atômica
+│   └── validation/   # Regras de integridade de vagas
+├── tests/            # Suíte de testes unitários com pytest
+├── main.py           # Pipeline principal de execução
+├── pytest.ini
+└── requirements.txt
+```
+
+## APIs opcionais
+
+Configure as chaves no `.env` do projeto para habilitar Jooble (`JOOBLE_API_KEY`), SerpApi (`SERPAPI_API_KEY`), LoopCV (`LOOPCV_API_KEY` e `LOOPCV_LOOP_ID`) e TheirStack (`THEIRSTACK_API_KEY`). O LoopCV usa um loop já criado na conta e não cria buscas recorrentes automaticamente. A consulta TheirStack retorna até 5 vagas por execução por padrão; cada vaga retornada consome 1 crédito.
