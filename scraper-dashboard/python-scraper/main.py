@@ -5,6 +5,7 @@ from scraper.normalization.job_normalizer import normalize_job
 from scraper.sources.ashby import AshbyAdapter
 from scraper.sources.adzuna import AdzunaAdapter
 from scraper.sources.arbeitnow import ArbeitnowAdapter
+from scraper.sources.ats_discovery import AtsDiscoveryAdapter, AtsDiscoveryError
 from scraper.sources.greenhouse import GreenhouseAdapter
 from scraper.sources.jooble import JoobleAdapter
 from scraper.sources.lever import LeverAdapter
@@ -43,6 +44,7 @@ def main() -> None:
         SmartRecruitersAdapter(),
         WorkableAdapter(),
         BreezyAdapter(),
+        AtsDiscoveryAdapter(),
         JoobleAdapter(),
         SerpApiAdapter(),
         LoopCVAdapter(),
@@ -69,21 +71,44 @@ def main() -> None:
         valid_raw_items: list[dict] = []
 
         for item in items:
-            fetched_item = adapter.fetch(item)
-            raw_job = adapter.parse(fetched_item)
+            try:
+                fetched_item = adapter.fetch(item)
+                raw_job = adapter.parse(fetched_item)
+            except AtsDiscoveryError as err:
+                print(f"ATS discovery skipped '{item.get('url', '')}': {err}")
+                continue
+
             normalized = normalize_job(raw_job)
+            quarantine_text = (
+                fetched_item.get("html", "")
+                if isinstance(adapter, AtsDiscoveryAdapter)
+                else None
+            )
             reasons = validate_job(
                 normalized,
                 blocked_hashes=blocked_hashes,
                 approved_signatures=approved_signatures,
                 domain_failures=domain_failures,
+                quarantine_text=quarantine_text,
             )
 
             if not reasons:
                 valid_jobs.append(normalized)
-                valid_raw_items.append(fetched_item)
+                if isinstance(adapter, AtsDiscoveryAdapter):
+                    valid_raw_items.append(raw_job.model_dump(mode="json"))
+                else:
+                    valid_raw_items.append(fetched_item)
             else:
                 print(f"Invalid job '{normalized.title}' rejected: {', '.join(reasons)}")
+                if (
+                    isinstance(adapter, AtsDiscoveryAdapter)
+                    and any(
+                        reason
+                        in {"soft_404_no_job_signals", "soft_404_thin_or_empty_page"}
+                        for reason in reasons
+                    )
+                ):
+                    adapter.record_quarantine()
 
         print(f"Valid: {len(valid_jobs)} | Invalid in source: {len(items) - len(valid_jobs)}")
         total_valid_jobs.extend(valid_jobs)
@@ -110,6 +135,15 @@ def main() -> None:
         print(f"processed: added {proc_res['added']} / unchanged {proc_res['unchanged']}")
     except StorageError as err:
         print(f"Storage error (processed): {err}")
+
+    discovery = next(
+        adapter for adapter in adapters if isinstance(adapter, AtsDiscoveryAdapter)
+    )
+    print("\n--- Fase 2 Discovery Metrics ---")
+    print(f"URLs descobertas: {discovery.metrics['urls_discovered']}")
+    print(f"Puladas pelo cache: {discovery.metrics['skipped_by_cache']}")
+    print(f"Enviadas para quarentena: {discovery.metrics['sent_to_quarantine']}")
+    print(f"Extraídas via IA: {discovery.metrics['extracted_via_ai']}")
 
     # Sincroniza vagas válidas e remove vagas expiradas do MySQL
     persist_jobs_to_mysql(total_valid_jobs)

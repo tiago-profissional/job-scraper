@@ -284,6 +284,98 @@ def _extract_title(html: str) -> str:
     return re.sub(r"\s+", " ", match.group(1)).strip().lower()
 
 
+def has_approved_signature(
+    url: str,
+    content: str,
+    approved_signatures: Sequence[Mapping[str, object]] | None,
+) -> bool:
+    parts = urlsplit(url)
+    hostname = (parts.hostname or "").lower()
+    domain_and_path = f"{hostname}{parts.path}".lower()
+    visible_text = _extract_visible_text(content)
+
+    for signature in approved_signatures or ():
+        pattern_type = str(signature.get("pattern_type", "")).lower()
+        pattern_value = signature.get("pattern_value")
+        if not isinstance(pattern_value, str) or not pattern_value:
+            continue
+        pattern_value = pattern_value.lower()
+        signature_domain = signature.get("domain")
+        if isinstance(signature_domain, str):
+            signature_domain = signature_domain.lower()
+        domain_matches = (
+            not isinstance(signature_domain, str)
+            or not signature_domain
+            or hostname == signature_domain
+            or hostname.endswith("." + signature_domain)
+        )
+
+        if pattern_type == "domain" and (
+            hostname == pattern_value or hostname.endswith("." + pattern_value)
+        ):
+            return True
+        if pattern_type in {"path", "url_path"} and domain_matches:
+            if pattern_value in domain_and_path:
+                return True
+        if pattern_type in {"text", "visible_text", "text_phrase"} and domain_matches:
+            if pattern_value in visible_text:
+                return True
+    return False
+
+
+class FetchSkippedError(RuntimeError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def fetch_html(
+    url: str,
+    *,
+    blocked_hashes: set[str] | None = None,
+    approved_signatures: Sequence[Mapping[str, object]] | None = None,
+    domain_failures: dict[str, int] | None = None,
+    timeout: float = 10.0,
+) -> tuple[str, str]:
+    if blocked_hashes and hash_url(url) in blocked_hashes:
+        raise FetchSkippedError("blocked_url_hash")
+
+    parts = urlsplit(url)
+    domain = (parts.hostname or "").lower()
+    if domain and domain_failures and domain_failures.get(domain, 0) >= MAX_DOMAIN_FAILURES:
+        raise FetchSkippedError("domain_failure_limit")
+    if has_approved_signature(url, "", approved_signatures):
+        raise FetchSkippedError("soft_404_learned_signature")
+
+    try:
+        response = httpx.get(
+            url,
+            timeout=timeout,
+            headers=DEFAULT_HEADERS,
+            follow_redirects=True,
+        )
+        response.raise_for_status()
+    except httpx.HTTPStatusError:
+        if domain and domain_failures is not None:
+            domain_failures[domain] = domain_failures.get(domain, 0) + 1
+        raise
+    except httpx.TimeoutException:
+        if domain and domain_failures is not None:
+            domain_failures[domain] = domain_failures.get(domain, 0) + 1
+        raise
+    except httpx.RequestError:
+        if domain and domain_failures is not None:
+            domain_failures[domain] = domain_failures.get(domain, 0) + 1
+        raise
+
+    response_url = str(response.url)
+    if domain_failures is not None and domain:
+        domain_failures.pop(domain, None)
+    if has_approved_signature(response_url, response.text, approved_signatures):
+        raise FetchSkippedError("soft_404_learned_signature")
+    return response_url, response.text
+
+
 def _job_detail_signal_count(text: str) -> int:
     return sum(
         any(signal in text for signal in group)
@@ -443,35 +535,12 @@ def _check_url_alive_response(
 
         visible_text = _extract_visible_text(response.text)
         parts = urlsplit(str(response.url))
-        domain_and_path = f"{parts.hostname or ''}{parts.path}".lower()
-        for signature in approved_signatures or ():
-            pattern_type = str(signature.get("pattern_type", "")).lower()
-            pattern_value = signature.get("pattern_value")
-            if not isinstance(pattern_value, str) or not pattern_value:
-                continue
-            pattern_value = pattern_value.lower()
-            signature_domain = signature.get("domain")
-            if isinstance(signature_domain, str):
-                signature_domain = signature_domain.lower()
-            domain_matches = (
-                not isinstance(signature_domain, str)
-                or not signature_domain
-                or parts.hostname == signature_domain
-                or (parts.hostname or "").endswith("." + signature_domain)
-            )
-            hostname = (parts.hostname or "").lower()
-            if pattern_type == "domain" and (
-                hostname == pattern_value or hostname.endswith("." + pattern_value)
-            ):
-                return False, "soft_404_learned_signature"
-            if pattern_type == "path" and domain_matches and pattern_value in domain_and_path:
-                return False, "soft_404_learned_signature"
-            if (
-                domain_matches
-                and pattern_type in {"text", "visible_text"}
-                and pattern_value in visible_text
-            ):
-                return False, "soft_404_learned_signature"
+        if has_approved_signature(
+            str(response.url),
+            response.text,
+            approved_signatures,
+        ):
+            return False, "soft_404_learned_signature"
 
         for indicator in EXPIRED_INDICATORS:
             if indicator in visible_text:

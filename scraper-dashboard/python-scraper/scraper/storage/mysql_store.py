@@ -204,6 +204,19 @@ def get_blocked_url_hashes() -> set[str]:
         connection.close()
 
 
+def get_existing_job_url_hashes() -> set[str]:
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                "SELECT source_url FROM jobs WHERE source_url IS NOT NULL AND source_url != ''"
+            )
+            return {hash_url(str(row[0])) for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
 def upsert_url_status(url: str, status: str, http_code: int | None) -> None:
     parts = urlsplit(url)
     if http_code in {404, 410}:
@@ -309,6 +322,102 @@ def enqueue_quarantine(
         connection.close()
 
 
+def get_pending_quarantine_jobs(limit: int = 20) -> list[dict[str, object]]:
+    if limit < 1:
+        raise ValueError("limit must be at least 1.")
+
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                """
+                SELECT id, source, url, domain, quarantine_reason, clean_text
+                FROM quarantine_jobs
+                WHERE status = 'pending'
+                ORDER BY created_at, id
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            return [
+                {
+                    "id": row[0],
+                    "source": row[1],
+                    "url": row[2],
+                    "domain": row[3],
+                    "quarantine_reason": row[4],
+                    "clean_text": row[5] or "",
+                }
+                for row in cursor.fetchall()
+            ]
+    finally:
+        connection.close()
+
+
+def save_learned_signature(
+    domain: str,
+    pattern_type: str,
+    pattern_value: str,
+    confidence: float,
+) -> None:
+    if not domain or not pattern_value:
+        raise ValueError("domain and pattern_value are required.")
+    if pattern_type not in {"text_phrase", "url_path"}:
+        raise ValueError("Unsupported learned signature pattern type.")
+    if not 0 <= confidence <= 1:
+        raise ValueError("confidence must be between zero and one.")
+
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                """
+                INSERT INTO blocked_signatures (
+                    domain, pattern_type, pattern_value, confidence, approved
+                )
+                SELECT %s, %s, %s, %s, 0
+                FROM DUAL
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM blocked_signatures
+                    WHERE domain = %s
+                      AND pattern_type = %s
+                      AND pattern_value = %s
+                )
+                """,
+                (
+                    domain,
+                    pattern_type,
+                    pattern_value,
+                    confidence,
+                    domain,
+                    pattern_type,
+                    pattern_value,
+                ),
+            )
+    finally:
+        connection.close()
+
+
+def mark_quarantine_job_analyzed(job_id: int) -> None:
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                """
+                UPDATE quarantine_jobs
+                SET status = 'analyzed'
+                WHERE id = %s AND status = 'pending'
+                """,
+                (job_id,),
+            )
+    finally:
+        connection.close()
+
+
 def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
     if not jobs:
         print("Nenhuma vaga válida para inserir no MySQL.")
@@ -363,6 +472,33 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
             ]
 
             cursor.executemany(sql, records)
+            cache_records = []
+            for job in jobs:
+                source_url = str(job.source_url)
+                cache_records.append(
+                    (
+                        hash_url(source_url),
+                        source_url,
+                        urlsplit(source_url).hostname,
+                        "processed",
+                        200,
+                    )
+                )
+            cursor.executemany(
+                """
+                INSERT INTO scraper_url_cache (
+                    url_hash, url, domain, status, http_code, fail_count,
+                    retry_after, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, 0, NULL, UTC_TIMESTAMP())
+                ON DUPLICATE KEY UPDATE
+                    status = 'processed',
+                    http_code = VALUES(http_code),
+                    fail_count = 0,
+                    retry_after = NULL,
+                    updated_at = UTC_TIMESTAMP()
+                """,
+                cache_records,
+            )
             print(f"✅ {len(records)} vagas sincronizadas com sucesso no MySQL!")
 
         connection.close()

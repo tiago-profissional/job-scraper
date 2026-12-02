@@ -273,6 +273,7 @@ def normalize_job(raw: RawJob) -> NormalizedJob:
             "smartrecruiters",
             "workable",
             "breezy",
+            "ats_discovery",
             "jooble",
             "serpapi",
             "loopcv",

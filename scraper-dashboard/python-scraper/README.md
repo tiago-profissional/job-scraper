@@ -26,6 +26,7 @@ O `main.py` executa estes adaptadores:
 | SmartRecruiters | `smartrecruiters` | Consulta vagas públicas; carrega detalhes oficiais para obter a descrição. |
 | Workable | `workable` | Consulta quadros públicos sem chave. |
 | Breezy HR | `breezy` | Consulta o JSON público e a página oficial da vaga para obter a descrição. |
+| Discovery ATS | `ats_discovery` | Busca páginas públicas de InHire, Sólides, Lever, Ashby e Greenhouse; requer Serper e Gemini. |
 | Jooble | `jooble` | Requer `JOOBLE_API_KEY`. |
 | SerpApi | `serpapi` | Requer `SERPAPI_API_KEY`. |
 | LoopCV | `loopcv` | Requer `LOOPCV_API_KEY` e `LOOPCV_LOOP_ID`. |
@@ -43,6 +44,33 @@ O pipeline pode limitar resultados por página ou por fonte, conforme a implemen
 6. Vagas armazenadas e links de candidatura são revalidados; só registros comprovadamente inválidos são removidos.
 
 Falhas de rede e outros erros transitórios não são, por si sós, considerados prova de que uma vaga expirou.
+
+## Fase 2: descoberta e memória de erros
+
+O adaptador `ats_discovery` alterna diariamente entre dorks públicos do Serper para InHire, Sólides, Lever, Ashby e Greenhouse. Ele filtra URLs já persistidas no cache ou na tabela `jobs`, valida os hosts permitidos e baixa a página com o mesmo User-Agent e circuit breaker do cliente HTTP.
+
+O HTML é limpo e limitado a 12.000 caracteres antes de ser enviado ao `gemini-2.5-flash-lite` com saída estruturada. A vaga extraída passa pelo normalizador e validador existentes. Páginas ambíguas vão para `quarantine_jobs`; o worker independente `python -m scraper.enrichment.signature_learner` classifica a quarentena e grava assinaturas somente em *shadow mode* (`approved = 0`). Nenhuma assinatura gerada é ativada automaticamente.
+
+Execute o worker localmente a partir de `scraper-dashboard/python-scraper`:
+
+```powershell
+python -m scraper.enrichment.signature_learner
+```
+
+No GitHub Actions, configure `GEMINI_API_KEY` e `SERPER_API_KEY` como Repository Secrets. A execução principal roda o scraper primeiro; o worker de assinaturas é uma etapa separada depois dele.
+
+Para revisar regras após alguns dias, inspecione `blocked_signatures` e só aprove regras precisas manualmente:
+
+```sql
+SELECT id, domain, pattern_type, pattern_value, confidence
+FROM blocked_signatures
+WHERE approved = 0
+ORDER BY confidence DESC, created_at DESC;
+
+UPDATE blocked_signatures
+SET approved = 1
+WHERE id = <id_revisado>;
+```
 
 ## Instalação e execução
 
@@ -66,9 +94,11 @@ DB_PASSWORD=sua_senha
 DB_USE_SSL=false
 ADZUNA_APP_ID=seu_app_id
 ADZUNA_APP_KEY=sua_app_key
+GEMINI_API_KEY=sua_chave_gemini
+SERPER_API_KEY=sua_chave_serper
 ```
 
-Use credenciais próprias e mantenha o arquivo `.env` fora do controle de versão. As variáveis `DB_*` configuram a conexão MySQL; `DB_USE_SSL` habilita SSL no scraper quando definido como `true`. As duas variáveis `ADZUNA_*` são necessárias para a Adzuna.
+Use credenciais próprias e mantenha `.env`/`.env.local` fora do controle de versão (o `.gitignore` já os ignora). As variáveis `DB_*` configuram a conexão MySQL; `DB_USE_SSL` habilita SSL no scraper quando definido como `true`. As variáveis `ADZUNA_*` são necessárias para a Adzuna. `GEMINI_API_KEY` e `SERPER_API_KEY` habilitam a descoberta e extração da Fase 2; sem elas, as fontes da Fase 1 continuam executando.
 
 Os slugs de empresas dos ATS públicos ficam em `scraper/config.py`. Edite as listas `ATS_COMPANIES` para ajustar os quadros monitorados. Respostas 404 são registradas como aviso e ignoradas. O scraper envia o User-Agent `VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)` e aguarda 0,5 segundo entre consultas a empresas.
 

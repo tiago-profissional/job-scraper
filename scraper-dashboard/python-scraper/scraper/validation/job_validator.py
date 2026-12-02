@@ -22,6 +22,13 @@ ALLOWED_DOMAINS = {
     "smartrecruiters": ("smartrecruiters.com",),
     "workable": ("workable.com",),
     "breezy": ("breezy.hr",),
+    "ats_discovery": (
+        "inhire.app",
+        "solides.jobs",
+        "lever.co",
+        "ashbyhq.com",
+        "greenhouse.io",
+    ),
     "jooble": ("*",),
     "serpapi": ("*",),
     "loopcv": ("*",),
@@ -170,6 +177,7 @@ def validate_job(
     blocked_hashes: set[str] | None = None,
     approved_signatures: list[dict[str, object]] | None = None,
     domain_failures: dict[str, int] | None = None,
+    quarantine_text: str | None = None,
 ) -> list[str]:
     """Returns rejection reasons for a job. An empty list indicates a valid job."""
     reasons = []
@@ -243,7 +251,7 @@ def validate_job(
                     job.source,
                     url,
                     error_reason,
-                    job.description or "",
+                    quarantine_text or job.description or "",
                 )
 
         target_apply_url = str(job.apply_url) if job.apply_url else None
@@ -268,6 +276,7 @@ def validate_job(
                 "smartrecruiters",
                 "workable",
                 "breezy",
+                "ats_discovery",
                 "jooble",
                 "serpapi",
                 "loopcv",

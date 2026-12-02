@@ -225,3 +225,39 @@ def test_ambiguous_page_is_cleaned_and_enqueued_for_quarantine(
     clean_text = mock_enqueue.call_args.args[3]
     assert len(clean_text) <= 3000
     assert "discard this" not in clean_text
+
+
+@patch("scraper.validation.job_validator.check_url_alive")
+@patch("scraper.validation.job_validator.upsert_url_status")
+@patch("scraper.validation.job_validator.enqueue_quarantine")
+def test_ambiguous_discovery_quarantines_cleaned_original_html(
+    mock_enqueue,
+    mock_upsert,
+    mock_check_url,
+):
+    mock_check_url.return_value = (False, "soft_404_no_job_signals")
+    job = make_job(
+        source="ats_discovery",
+        source_url="https://jobs.lever.co/role/1",
+        work_mode="remote",
+        description=(
+            "Vaga remota no Brasil com desenvolvimento de software e colaboração "
+            "em equipe multidisciplinar."
+        ),
+    )
+    page_html = (
+        "<main>Page has no job details.</main>"
+        "<script>remove this script</script>"
+        "<style>remove this style</style>"
+    )
+
+    validate_job(job, quarantine_text=page_html)
+
+    mock_upsert.assert_called_once_with(
+        str(job.source_url),
+        "quarantine",
+        None,
+    )
+    clean_text = mock_enqueue.call_args.args[3]
+    assert clean_text == "Page has no job details."
+    assert "remove this" not in clean_text
