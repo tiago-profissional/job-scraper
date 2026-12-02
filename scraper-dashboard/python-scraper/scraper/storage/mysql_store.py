@@ -18,6 +18,7 @@ from scraper.fetching.http_client import (
     check_url_alive,
     hash_url,
 )
+from scraper.deduplication.deduplicator import content_hash
 from scraper.models.job import NormalizedJob
 from scraper.normalization.job_normalizer import (
     extract_external_apply_url,
@@ -356,7 +357,7 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
                     job.state,
                     job.published_at,
                     job.fetched_at,
-                    job.content_hash,
+                    job.content_hash or content_hash(job),
                 )
                 for job in jobs
             ]
@@ -401,7 +402,17 @@ def _check_stored_row(row: tuple) -> tuple[int, str, str, str | None]:
             inferred_apply_url = extracted_url
     elif (
         not target_apply
-        and source in {"adzuna", "remotive", "arbeitnow"}
+        and source in {
+            "adzuna",
+            "remotive",
+            "arbeitnow",
+            "greenhouse",
+            "ashby",
+            "lever",
+            "smartrecruiters",
+            "workable",
+            "breezy",
+        }
         and source_url
         and not is_github_url(source_url)
     ):

@@ -6,6 +6,8 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
+from scraper.fetching.http_client import DEFAULT_HEADERS
+
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT.parent / ".env")
 
@@ -40,7 +42,12 @@ def search_jobs(
     
     for attempt in range(1, max_retries + 1):
         try:
-            response = httpx.get(url, params=params, timeout=10.0)
+            response = httpx.get(
+                url,
+                params=params,
+                headers=DEFAULT_HEADERS,
+                timeout=10.0,
+            )
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPStatusError, httpx.RequestError) as err:

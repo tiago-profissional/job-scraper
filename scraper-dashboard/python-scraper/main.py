@@ -7,10 +7,14 @@ from scraper.sources.adzuna import AdzunaAdapter
 from scraper.sources.arbeitnow import ArbeitnowAdapter
 from scraper.sources.greenhouse import GreenhouseAdapter
 from scraper.sources.jooble import JoobleAdapter
+from scraper.sources.lever import LeverAdapter
 from scraper.sources.loopcv import LoopCVAdapter
 from scraper.sources.remotive import RemotiveAdapter
 from scraper.sources.serpapi import SerpApiAdapter
+from scraper.sources.smartrecruiters import SmartRecruitersAdapter
 from scraper.sources.theirstack import TheirStackAdapter
+from scraper.sources.workable import WorkableAdapter
+from scraper.sources.breezy import BreezyAdapter
 from scraper.storage.json_store import (
     PROCESSED_JOBS_PATH,
     RAW_JOBS_PATH,
@@ -35,6 +39,10 @@ def main() -> None:
         ArbeitnowAdapter(),
         GreenhouseAdapter(),
         AshbyAdapter(),
+        LeverAdapter(),
+        SmartRecruitersAdapter(),
+        WorkableAdapter(),
+        BreezyAdapter(),
         JoobleAdapter(),
         SerpApiAdapter(),
         LoopCVAdapter(),
@@ -61,7 +69,8 @@ def main() -> None:
         valid_raw_items: list[dict] = []
 
         for item in items:
-            raw_job = adapter.parse(adapter.fetch(item))
+            fetched_item = adapter.fetch(item)
+            raw_job = adapter.parse(fetched_item)
             normalized = normalize_job(raw_job)
             reasons = validate_job(
                 normalized,
@@ -72,7 +81,7 @@ def main() -> None:
 
             if not reasons:
                 valid_jobs.append(normalized)
-                valid_raw_items.append(item)
+                valid_raw_items.append(fetched_item)
             else:
                 print(f"Invalid job '{normalized.title}' rejected: {', '.join(reasons)}")
 

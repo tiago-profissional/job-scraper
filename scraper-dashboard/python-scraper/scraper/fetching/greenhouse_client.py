@@ -1,18 +1,9 @@
 from scraper.fetching.http_client import get_json
 from scraper.fetching.job_scope import matches_target_scope
+from scraper.config import ATS_COMPANIES
 
 BASE_URL = "https://api.greenhouse.io/v1/boards"
-GREENHOUSE_BOARD_SLUGS = [
-    "quintoandar",
-    "inter",
-    "xpinc",
-    "gympass",
-    "stonepatrocina",
-    "arcoeducacao",
-    "elo",
-    "wizinc",
-    "platformscience",
-]
+GREENHOUSE_BOARD_SLUGS = ATS_COMPANIES["greenhouse"]
 
 
 def search_greenhouse_jobs(slug: str, max_retries: int = 3) -> dict[str, list[dict]]:

@@ -7,29 +7,18 @@ from scraper.fetching.greenhouse_client import (
 )
 from scraper.models.job import RawJob
 from scraper.sources.base import JobSourceAdapter
+from scraper.sources.company_boards import discover_company_boards
 
 
 class GreenhouseAdapter(JobSourceAdapter):
     source_slug = "greenhouse"
 
     def discover(self) -> list[dict]:
-        all_jobs = []
-        seen_ids: set[str] = set()
-        for slug in GREENHOUSE_BOARD_SLUGS:
-            try:
-                jobs = search_greenhouse_jobs(slug).get("jobs", [])
-            except Exception as err:
-                print(f"Error fetching Greenhouse board '{slug}': {err}")
-                continue
-
-            for item in jobs:
-                external_id = self.source_external_id(item)
-                if external_id and external_id in seen_ids:
-                    continue
-                if external_id:
-                    seen_ids.add(external_id)
-                all_jobs.append(item)
-        return all_jobs
+        return discover_company_boards(
+            self.source_slug,
+            GREENHOUSE_BOARD_SLUGS,
+            search_greenhouse_jobs,
+        )
 
     def fetch(self, item: dict) -> dict:
         return item

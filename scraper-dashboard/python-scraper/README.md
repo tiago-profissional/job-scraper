@@ -6,7 +6,7 @@ Pipeline que coleta vagas de tecnologia, converte os dados das fontes para um fo
 
 ## Recursos
 
-- **Coleta Multi-fonte**: Suporte extensível via adaptadores para Adzuna, Remotive, Arbeitnow, Greenhouse, Ashby, Jooble, SerpApi, LoopCV e TheirStack.
+- **Coleta Multi-fonte**: Suporte extensível via adaptadores para Adzuna, Remotive, Arbeitnow, Greenhouse, Ashby, Lever, SmartRecruiters, Workable, Breezy HR, Jooble, SerpApi, LoopCV e TheirStack.
 - **Normalização Automática**: Padronização de títulos, modalidades de trabalho (`remote`, `hybrid`, `onsite`), senioridade, tecnologias e datas em UTC.
 - **Validação Rígida**: Filtro automático de registos sem título, empresa, descrição válida ou com URLs fora dos domínios autorizados.
 - **Deduplicação Inteligente**: Fusão em memória com algoritmo de chave primária composta (Fonte + ID externo, URL canónica sem parâmetros de rastreio `utm_*` e Hash SHA-256 do conteúdo).
@@ -22,6 +22,10 @@ O `main.py` executa estes adaptadores:
 | Arbeitnow | `arbeitnow` | Consulta a API pública de vagas. |
 | Greenhouse | `greenhouse` | Consulta vagas públicas. |
 | Ashby | `ashby` | Consulta vagas públicas. |
+| Lever | `lever` | Consulta quadros públicos sem chave. |
+| SmartRecruiters | `smartrecruiters` | Consulta vagas públicas; carrega detalhes oficiais para obter a descrição. |
+| Workable | `workable` | Consulta quadros públicos sem chave. |
+| Breezy HR | `breezy` | Consulta o JSON público e a página oficial da vaga para obter a descrição. |
 | Jooble | `jooble` | Requer `JOOBLE_API_KEY`. |
 | SerpApi | `serpapi` | Requer `SERPAPI_API_KEY`. |
 | LoopCV | `loopcv` | Requer `LOOPCV_API_KEY` e `LOOPCV_LOOP_ID`. |
@@ -65,6 +69,8 @@ ADZUNA_APP_KEY=sua_app_key
 ```
 
 Use credenciais próprias e mantenha o arquivo `.env` fora do controle de versão. As variáveis `DB_*` configuram a conexão MySQL; `DB_USE_SSL` habilita SSL no scraper quando definido como `true`. As duas variáveis `ADZUNA_*` são necessárias para a Adzuna.
+
+Os slugs de empresas dos ATS públicos ficam em `scraper/config.py`. Edite as listas `ATS_COMPANIES` para ajustar os quadros monitorados. Respostas 404 são registradas como aviso e ignoradas. O scraper envia o User-Agent `VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)` e aguarda 0,5 segundo entre consultas a empresas.
 
 ## Arquivos gerados
 

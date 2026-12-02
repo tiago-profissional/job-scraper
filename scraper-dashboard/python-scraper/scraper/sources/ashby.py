@@ -4,29 +4,18 @@ from urllib.parse import urlsplit, urlunsplit
 from scraper.fetching.ashby_client import ASHBY_BOARD_SLUGS, search_ashby_jobs
 from scraper.models.job import RawJob
 from scraper.sources.base import JobSourceAdapter
+from scraper.sources.company_boards import discover_company_boards
 
 
 class AshbyAdapter(JobSourceAdapter):
     source_slug = "ashby"
 
     def discover(self) -> list[dict]:
-        all_jobs = []
-        seen_ids: set[str] = set()
-        for slug in ASHBY_BOARD_SLUGS:
-            try:
-                jobs = search_ashby_jobs(slug).get("jobs", [])
-            except Exception as err:
-                print(f"Error fetching Ashby board '{slug}': {err}")
-                continue
-
-            for item in jobs:
-                external_id = self.source_external_id(item)
-                if external_id and external_id in seen_ids:
-                    continue
-                if external_id:
-                    seen_ids.add(external_id)
-                all_jobs.append(item)
-        return all_jobs
+        return discover_company_boards(
+            self.source_slug,
+            ASHBY_BOARD_SLUGS,
+            search_ashby_jobs,
+        )
 
     def fetch(self, item: dict) -> dict:
         return item
@@ -55,6 +44,7 @@ class AshbyAdapter(JobSourceAdapter):
         return RawJob(
             source=self.source_slug,
             source_url=item.get("jobUrl") or item.get("applyUrl", ""),
+            apply_url=item.get("applyUrl") or item.get("jobUrl"),
             external_id=self.source_external_id(item),
             title=item.get("title", ""),
             company=company,

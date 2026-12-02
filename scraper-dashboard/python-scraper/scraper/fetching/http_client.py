@@ -9,6 +9,11 @@ import httpx
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 MAX_DOMAIN_FAILURES = 5
+DEFAULT_HEADERS = {
+    "User-Agent": "VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+}
 
 
 def hash_url(url: str) -> str:
@@ -36,8 +41,7 @@ def _request_json(
             request_options: dict[str, object] = {"timeout": timeout}
             if params is not None:
                 request_options["params"] = params
-            if headers is not None:
-                request_options["headers"] = headers
+            request_options["headers"] = {**DEFAULT_HEADERS, **(headers or {})}
             if method == "POST":
                 request_options["json"] = payload
             response = request(url, **request_options)
@@ -82,6 +86,7 @@ def get_json(
 
 def get_json_list(
     url: str,
+    params: dict[str, str | int | bool] | None = None,
     *,
     headers: dict[str, str] | None = None,
     max_retries: int = 3,
@@ -91,6 +96,7 @@ def get_json_list(
     response = _request_json(
         "GET",
         url,
+        params=params,
         headers=headers,
         max_retries=max_retries,
         backoff_factor=backoff_factor,
@@ -123,16 +129,6 @@ def post_json(
         raise ValueError("Expected a JSON object in the API response.")
     return response
 
-
-DEFAULT_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
-}
 
 EXPIRED_INDICATORS = [
     # Next.js / Vercel / SPAs

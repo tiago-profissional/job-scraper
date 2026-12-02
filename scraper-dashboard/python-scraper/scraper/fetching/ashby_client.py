@@ -1,8 +1,9 @@
 from scraper.fetching.http_client import get_json
 from scraper.fetching.job_scope import matches_target_scope
+from scraper.config import ATS_COMPANIES
 
 BASE_URL = "https://api.ashbyhq.com/posting-api/job-board"
-ASHBY_BOARD_SLUGS = ["enter-ai", "tako", "skydropx", "whippy"]
+ASHBY_BOARD_SLUGS = ATS_COMPANIES["ashby"]
 
 
 def search_ashby_jobs(slug: str, max_retries: int = 3) -> dict[str, list[dict]]:

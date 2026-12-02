@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
+from scraper.deduplication.deduplicator import content_hash
 from scraper.models.job import (
     EmploymentType,
     NormalizedJob,
@@ -18,7 +19,9 @@ KNOWN_ATS_DOMAINS = [
     r"greenhouse\.io",
     r"ashbyhq\.com",
     r"lever\.co",
+    r"smartrecruiters\.com",
     r"workable\.com",
+    r"breezy\.hr",
     r"solides\.jobs",
     r"kenoby\.com",
     r"bamboohr\.com",
@@ -266,6 +269,10 @@ def normalize_job(raw: RawJob) -> NormalizedJob:
             "arbeitnow",
             "greenhouse",
             "ashby",
+            "lever",
+            "smartrecruiters",
+            "workable",
+            "breezy",
             "jooble",
             "serpapi",
             "loopcv",
@@ -290,7 +297,9 @@ def normalize_job(raw: RawJob) -> NormalizedJob:
         state=state,
         raw=raw.model_dump(mode="json"),
     )
-    return NormalizedJob(**data)
+    normalized = NormalizedJob(**data)
+    normalized.content_hash = content_hash(normalized)
+    return normalized
 
 
 TECH_PATTERNS = {

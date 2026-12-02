@@ -11,6 +11,12 @@ A pipeline that collects technology job listings, converts source data to a comm
 | Adzuna | `adzuna` | Searches for jobs in Brazil; requires `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`. |
 | Remotive | `remotive` | Searches the software development category. |
 | Arbeitnow | `arbeitnow` | Queries the public job API. |
+| Greenhouse | `greenhouse` | Queries public job boards. |
+| Ashby | `ashby` | Queries public job boards. |
+| Lever | `lever` | Queries public job boards without an API key. |
+| SmartRecruiters | `smartrecruiters` | Queries public postings and fetches official job details. |
+| Workable | `workable` | Queries public job boards without an API key. |
+| Breezy HR | `breezy` | Reads the public JSON board and official job pages for descriptions. |
 
 The pipeline may limit results per page or source, depending on each adapter's implementation. Having an API client in the code does not necessarily mean that source is active: the execution list is in `main.py`.
 
@@ -50,6 +56,8 @@ ADZUNA_APP_KEY=your_app_key
 ```
 
 Use your own credentials and keep `.env` out of version control. `DB_*` variables configure the MySQL connection; setting `DB_USE_SSL` to `true` enables SSL for the scraper. Both `ADZUNA_*` variables are required for Adzuna.
+
+Public ATS company slugs are configured in `scraper/config.py` (`ATS_COMPANIES`). Update those lists to change the boards checked. 404 responses are logged as warnings and skipped. Requests use the `VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)` User-Agent and wait 0.5 seconds between company boards.
 
 ## Generated files
 

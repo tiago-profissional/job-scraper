@@ -28,8 +28,8 @@ def test_http_client_requests_json_with_query_parameters(monkeypatch):
         def json(self):
             return {"jobs": []}
 
-    def fake_get(url, *, params, timeout):
-        calls.append((url, params, timeout))
+    def fake_get(url, *, params, headers, timeout):
+        calls.append((url, params, headers, timeout))
         return FakeResponse()
 
     monkeypatch.setattr("scraper.fetching.http_client.httpx.get", fake_get)
@@ -42,6 +42,11 @@ def test_http_client_requests_json_with_query_parameters(monkeypatch):
         (
             "https://api.greenhouse.io/v1/boards/example/jobs",
             {"content": True},
+            {
+                "User-Agent": "VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            },
             10.0,
         )
     ]
@@ -82,7 +87,12 @@ def test_http_client_supports_post_objects_and_get_arrays(monkeypatch):
     ) == [{"title": "Remote Engineer"}]
     assert calls[0][0:2] == ("POST", "https://api.example.test/search")
     assert calls[0][2]["json"] == {"keywords": ["TI"]}
-    assert calls[0][2]["headers"] == {"X-API-KEY": "test-key"}
+    assert calls[0][2]["headers"] == {
+        "User-Agent": "VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+        "X-API-KEY": "test-key",
+    }
     assert calls[1][0:2] == ("GET", "https://api.example.test/loop/jobs")
 
 
@@ -288,9 +298,9 @@ def test_adapters_map_board_jobs_to_raw_job_models(monkeypatch):
     }
     ashby_job = {
         "id": "abc",
-        "_board_slug": "enter-ai",
+        "_board_slug": "linear",
         "title": "Backend Engineer",
-        "jobUrl": "https://jobs.ashbyhq.com/enter-ai/abc",
+        "jobUrl": "https://jobs.ashbyhq.com/linear/abc",
         "location": "Remoto no Brasil",
         "descriptionPlain": "Descrição da vaga",
         "publishedAt": "2026-11-20T10:00:00Z",
@@ -322,7 +332,7 @@ def test_adapters_map_board_jobs_to_raw_job_models(monkeypatch):
     assert greenhouse_raw.location == "Salvador, BA"
     assert str(greenhouse_raw.source_url) == greenhouse_job["absolute_url"]
     assert ashby_raw.source == "ashby"
-    assert ashby_raw.external_id == "enter-ai:abc"
+    assert ashby_raw.external_id == "linear:abc"
     assert ashby_raw.location == "Remoto no Brasil"
     assert str(ashby_raw.source_url) == ashby_job["jobUrl"]
 
