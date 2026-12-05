@@ -1,6 +1,7 @@
 import type { RowDataPacket } from "mysql2";
 
 import pool from "@/lib/db";
+import { safeHttpUrl } from "@/lib/security";
 
 export interface JobRecord extends RowDataPacket {
   id: number;
@@ -19,7 +20,15 @@ export interface JobRecord extends RowDataPacket {
   fetched_at: Date | string | null;
 }
 
-export async function getJobs(): Promise<JobRecord[]> {
+export const DEFAULT_JOBS_LIMIT = 200;
+export const MAX_JOBS_LIMIT = 500;
+
+export async function getJobs(
+  limit = DEFAULT_JOBS_LIMIT,
+  offset = 0,
+): Promise<JobRecord[]> {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit) || DEFAULT_JOBS_LIMIT, 1), MAX_JOBS_LIMIT);
+  const safeOffset = Math.max(Math.trunc(offset) || 0, 0);
   const [rows] = await pool.query<JobRecord[]>(`
     SELECT
       id, source, source_url, apply_url, title, company, description,
@@ -27,7 +36,13 @@ export async function getJobs(): Promise<JobRecord[]> {
       fetched_at
     FROM jobs
     ORDER BY COALESCE(published_at, fetched_at) DESC, id DESC
-  `);
+    LIMIT ? OFFSET ?
+  `, [safeLimit, safeOffset]);
 
-  return rows;
+  // Defesa em profundidade: links só http(s) (bloqueia javascript:/data:).
+  return rows.map((row) => ({
+    ...row,
+    apply_url: safeHttpUrl(row.apply_url),
+    source_url: safeHttpUrl(row.source_url),
+  })) as JobRecord[];
 }
