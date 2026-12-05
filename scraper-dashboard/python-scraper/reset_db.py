@@ -1,3 +1,5 @@
+import sys
+
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -8,6 +10,11 @@ from scraper.storage.mysql_store import _ensure_schema, get_db_connection
 
 
 def reset_jobs_table() -> None:
+    # Operacao destrutiva (DROP TABLE): exige confirmacao explicita para nao
+    # apagar o banco de producao por engano.
+    if "--yes" not in sys.argv:
+        print("Abortado: este script APAGA a tabela 'jobs'. Rode com --yes para confirmar.")
+        sys.exit(1)
     print("⚠️ Conectando ao MySQL para resetar APENAS a tabela 'jobs'...")
     connection = get_db_connection()
     try:
