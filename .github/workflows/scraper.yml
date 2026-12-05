@@ -5,8 +5,17 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# Permissões mínimas para o GITHUB_TOKEN deste workflow.
+permissions:
+  contents: read
+
+concurrency:
+  group: scraper
+  cancel-in-progress: false
+
 jobs:
   run-scraper:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
 
     steps:

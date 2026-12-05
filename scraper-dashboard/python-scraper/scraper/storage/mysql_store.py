@@ -74,8 +74,15 @@ def get_db_connection():
     database = os.getenv("DB_NAME", "vagas_nordestinas")
 
     ssl_config = None
-    if "aivencloud.com" in host or os.getenv("DB_USE_SSL", "").lower() == "true":
+    ssl_flag = (os.getenv("DB_SSL") or os.getenv("DB_USE_SSL") or "").strip().lower()
+    if "aivencloud.com" in host or ssl_flag in ("1", "true", "yes"):
         ssl_config = {"ssl": True}
+        # Com a CA do provedor (DB_SSL_CA = caminho do .pem) o certificado e o
+        # hostname sao verificados. Sem ela a conexao e criptografada, mas nao
+        # autenticada (vulneravel a MITM): configure DB_SSL_CA em producao.
+        ssl_ca = (os.getenv("DB_SSL_CA") or "").strip()
+        if ssl_ca:
+            ssl_config = {"ca": ssl_ca, "check_hostname": True}
 
     return pymysql.connect(
         host=host,
