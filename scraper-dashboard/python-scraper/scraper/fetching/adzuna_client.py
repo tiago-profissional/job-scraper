@@ -45,7 +45,7 @@ def search_jobs(
             response = httpx.get(
                 url,
                 params=params,
-                headers=DEFAULT_HEADERS,
+                headers={**DEFAULT_HEADERS, "Accept": "application/json"},
                 timeout=10.0,
             )
             response.raise_for_status()

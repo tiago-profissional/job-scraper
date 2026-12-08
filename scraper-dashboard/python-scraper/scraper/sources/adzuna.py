@@ -6,37 +6,72 @@ from scraper.models.job import RawJob
 from scraper.sources.base import JobSourceAdapter
 
 
+NORDESTE_STATES = (
+    "Alagoas",
+    "Bahia",
+    "Ceará",
+    "Maranhão",
+    "Paraíba",
+    "Pernambuco",
+    "Piauí",
+    "Rio Grande do Norte",
+    "Sergipe",
+)
+RESULTS_PER_PAGE = 50
+
+# A Adzuna devolve alguns estados sem acento.
+ACCENTED_STATES = {
+    "Ceara": "Ceará",
+    "Maranhao": "Maranhão",
+    "Paraiba": "Paraíba",
+    "Piaui": "Piauí",
+}
+
+
+def _content_key(item: dict) -> tuple[str, str, str]:
+    values = (
+        item.get("title"),
+        (item.get("company") or {}).get("display_name"),
+        (item.get("location") or {}).get("display_name"),
+    )
+    return tuple(" ".join((value or "").split()).casefold() for value in values)
+
+
 class AdzunaAdapter(JobSourceAdapter):
     source_slug = "adzuna"
 
-    def discover(self, max_pages: int = 5) -> list[dict]:
+    def discover(self, max_pages: int = 1) -> list[dict]:
+        """Busca até max_pages páginas de 50 vagas em cada estado do Nordeste."""
         all_items: list[dict] = []
         seen_ids: set[str] = set()
+        seen_content: set[tuple[str, str, str]] = set()
 
-        for page in range(1, max_pages + 1):
-            try:
-                response = search_jobs(page=page)
-            except Exception as err:
-                print(f"Error fetching page {page}: {err}")
-                break
+        for state in NORDESTE_STATES:
+            for page in range(1, max_pages + 1):
+                try:
+                    response = search_jobs(
+                        where=state,
+                        page=page,
+                        results_per_page=RESULTS_PER_PAGE,
+                    )
+                except Exception as err:
+                    # Só o tipo: a mensagem do httpx inclui a URL com as chaves.
+                    print(f"Error fetching {state} page {page}: {type(err).__name__}")
+                    break
 
-            results = response.get("results", [])
-            if not results:
-                break
-
-            new_in_page = 0
-            for item in results:
-                ext_id = self.source_external_id(item)
-                if ext_id and ext_id not in seen_ids:
-                    seen_ids.add(ext_id)
+                results = response.get("results", [])
+                for item in results:
+                    ext_id = self.source_external_id(item)
+                    content = _content_key(item)
+                    if ext_id in seen_ids or content in seen_content:
+                        continue
+                    if ext_id:
+                        seen_ids.add(ext_id)
+                    seen_content.add(content)
                     all_items.append(item)
-                    new_in_page += 1
-                elif not ext_id:
-                    all_items.append(item)
-                    new_in_page += 1
 
-            if new_in_page == 0:
-                break
+                if len(results) < RESULTS_PER_PAGE:
+                    break
 
         return all_items
 
@@ -44,6 +79,15 @@ class AdzunaAdapter(JobSourceAdapter):
         return item
 
     def parse(self, item: dict) -> RawJob:
+        location = item.get("location") or {}
+        # area: [país, região, estado, cidade, bairro?]
+        area = list(location.get("area") or [])
+        if len(area) >= 3:
+            area[2] = ACCENTED_STATES.get(area[2], area[2])
+        # display_name: "Cidade, Estado" (o estado é o último trecho)
+        head, separator, tail = (location.get("display_name") or "").rpartition(", ")
+        display_name = head + separator + ACCENTED_STATES.get(tail, tail)
+
         return RawJob(
             source=self.source_slug,
             source_url=item.get("redirect_url", ""),
@@ -51,8 +95,8 @@ class AdzunaAdapter(JobSourceAdapter):
             title=item.get("title", ""),
             company=(item.get("company") or {}).get("display_name", ""),
             description=item.get("description", ""),
-            location=(item.get("location") or {}).get("display_name", ""),
-            location_area=(item.get("location") or {}).get("area", []),
+            location=display_name,
+            location_area=area,
             published_at=item.get("created"),
             fetched_at=datetime.now(timezone.utc).isoformat(),
         )
