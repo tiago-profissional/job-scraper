@@ -4,12 +4,12 @@ import time
 from pathlib import Path
 
 import httpx
-from dotenv import load_dotenv
 
 from scraper.fetching.http_client import DEFAULT_HEADERS
+from scraper.settings import load_environment
 
 ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT.parent / ".env")
+load_environment()
 
 BASE_URL = "https://api.adzuna.com/v1/api/jobs/br/search"
 
