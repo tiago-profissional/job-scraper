@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from scraper.fetching.adzuna_client import search_jobs
 from scraper.models.job import RawJob
@@ -35,6 +35,17 @@ def _content_key(item: dict) -> tuple[str, str, str]:
         (item.get("location") or {}).get("display_name"),
     )
     return tuple(" ".join((value or "").split()).casefold() for value in values)
+
+
+def _clean_link(url: str) -> str:
+    """Remove utm_* e app_*: a Adzuna coloca o ID do app em utm_source."""
+    parts = urlsplit(url)
+    query = [
+        (name, value)
+        for name, value in parse_qsl(parts.query, keep_blank_values=True)
+        if not name.lower().startswith(("utm_", "app_"))
+    ]
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 class AdzunaAdapter(JobSourceAdapter):
@@ -76,7 +87,10 @@ class AdzunaAdapter(JobSourceAdapter):
         return all_items
 
     def fetch(self, item: dict) -> dict:
-        return item
+        # main.py grava este retorno no JSON bruto, então o link sai limpo daqui
+        if not item.get("redirect_url"):
+            return item
+        return {**item, "redirect_url": _clean_link(item["redirect_url"])}
 
     def parse(self, item: dict) -> RawJob:
         location = item.get("location") or {}
@@ -90,7 +104,7 @@ class AdzunaAdapter(JobSourceAdapter):
 
         return RawJob(
             source=self.source_slug,
-            source_url=item.get("redirect_url", ""),
+            source_url=_clean_link(item.get("redirect_url", "")),
             external_id=self.source_external_id(item),
             title=item.get("title", ""),
             company=(item.get("company") or {}).get("display_name", ""),

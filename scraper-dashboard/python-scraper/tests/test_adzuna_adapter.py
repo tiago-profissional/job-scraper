@@ -97,3 +97,22 @@ def test_state_is_saved_with_accent(received, expected, city):
     assert (job.city, job.state) == (city, expected)
     assert job.location == f"{city}, {expected}"
     assert item["location"]["area"][2] == received  # o item original não muda
+
+
+def test_tracking_and_app_params_are_removed_from_links():
+    dirty = (
+        "https://www.adzuna.com.br/land/ad/1?se=abc&utm_medium=api"
+        "&utm_source=meu-app-id&app_id=meu-app-id&v=9"
+    )
+    clean = "https://www.adzuna.com.br/land/ad/1?se=abc&v=9"
+    item = make_item("1") | {"redirect_url": dirty}
+    adapter = adzuna.AdzunaAdapter()
+
+    fetched = adapter.fetch(item)
+    job = normalize_job(adapter.parse(fetched))
+
+    assert fetched["redirect_url"] == clean  # vai para o JSON bruto
+    assert str(job.source_url) == clean
+    assert job.apply_url == clean
+    assert "meu-app-id" not in job.model_dump_json()
+    assert str(adapter.parse(item).source_url) == clean
