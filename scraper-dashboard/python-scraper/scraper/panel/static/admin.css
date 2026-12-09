@@ -1,0 +1,35 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --fg: #1c2330; --muted: #5d6879; --card: #fff; --line: #d9dee6;
+  --accent: #1f5fd1; --ok: #1b7a3d; --bad: #b3261e; --warn: #8a5b00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12161d; --fg: #e6e9ef; --muted: #98a2b3; --card: #1b212b; --line: #2d3644;
+    --accent: #6aa0ff; --ok: #5fd08a; --bad: #ff8a80; --warn: #ffc857;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+header, main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+h1 { font-size: 1.3rem; margin: 0 auto 0 0; }
+h2 { font-size: 1.05rem; margin: 24px 0 8px; display: flex; gap: 12px; align-items: center; }
+input, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 8px; display: block; overflow-x: auto; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.card b { display: block; font-size: 1.35rem; }
+.card span { color: var(--muted); font-size: .85rem; }
+.ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted, .hint { color: var(--muted); }
+.error { color: var(--bad); white-space: pre-wrap; word-break: break-word; max-width: 420px; }
+.item { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.item .url { word-break: break-all; font-weight: 600; }
+.item pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0; color: var(--muted); font: inherit; }
+.actions { display: flex; gap: 8px; margin-top: 6px; }
+#status { color: var(--muted); }

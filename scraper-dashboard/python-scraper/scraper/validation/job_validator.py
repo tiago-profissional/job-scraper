@@ -181,8 +181,13 @@ def validate_job(
     approved_signatures: list[dict[str, object]] | None = None,
     domain_failures: dict[str, int] | None = None,
     quarantine_text: str | None = None,
+    skip_link_check: bool = False,
 ) -> list[str]:
-    """Returns rejection reasons for a job. An empty list indicates a valid job."""
+    """Returns rejection reasons for a job. An empty list indicates a valid job.
+
+    skip_link_check é da aprovação manual: a página já foi baixada pelo worker e
+    a checagem de "sem sinais de vaga" é justamente o que mandou o item à quarentena.
+    """
     reasons = []
 
     if not job.title:
@@ -233,7 +238,7 @@ def validate_job(
 
     # Validação de rede (source_url + apply_url)
     # Adzuna fica de fora: são milhares de links e poucas falhas bloqueiam o domínio.
-    check_links = job.source != "adzuna"
+    check_links = job.source != "adzuna" and not skip_link_check
     if not reasons and url:
         is_github_issue = parts.hostname == "github.com" and "/issues/" in parts.path
         if is_github_issue:

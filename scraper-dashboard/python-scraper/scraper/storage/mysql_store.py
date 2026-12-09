@@ -36,15 +36,18 @@ REQUIRED_COLUMNS: dict[str, str] = {
 }
 
 
-def get_db_connection():
+def database_target() -> tuple[str, int, str]:
+    """Host, porta e nome do banco (nunca a senha), como o scraper vai conectar."""
     host = os.getenv("DB_HOST", "127.0.0.1")
     if host.lower() == "localhost":
         host = "127.0.0.1"
+    return host, int(os.getenv("DB_PORT", 3306)), os.getenv("DB_NAME", "vagas_nordestinas")
 
-    port = int(os.getenv("DB_PORT", 3306))
+
+def get_db_connection():
+    host, port, database = database_target()
     user = os.getenv("DB_USER", "root")
     password = os.getenv("DB_PASSWORD", "")
-    database = os.getenv("DB_NAME", "vagas_nordestinas")
 
     ssl_config = None
     if "aivencloud.com" in host or os.getenv("DB_USE_SSL", "").lower() == "true":
@@ -415,13 +418,35 @@ def _drop_repeated(cursor, jobs: list[NormalizedJob]) -> list[NormalizedJob]:
     return kept
 
 
-def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
+def get_disabled_source_slugs() -> set[str]:
+    """Fontes desligadas no painel. Sem as tabelas da Fase 3 (ou sem banco), nenhuma."""
+    try:
+        connection = get_db_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT slug FROM scraper_sources WHERE enabled = 0")
+                return {row[0] for row in cursor.fetchall()}
+        finally:
+            connection.close()
+    except pymysql.MySQLError:
+        return set()
+
+
+def persist_jobs_to_mysql(
+    jobs: list[NormalizedJob], *, raise_on_error: bool = False
+) -> int:
+    """Grava as vagas e devolve quantas foram gravadas.
+
+    Por padrão o erro só é impresso (o pipeline continua). O worker do painel
+    pede raise_on_error para registrar a falha na execução.
+    """
     if not jobs:
         print("Nenhuma vaga válida para inserir no MySQL.")
-        return
+        return 0
 
     target_host = os.getenv("DB_HOST", "127.0.0.1")
     print(f"🔄 Tentando conectar ao MySQL ({target_host})...")
+    saved = 0
     try:
         connection = get_db_connection()
         with connection.cursor() as cursor:
@@ -430,7 +455,7 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
             if not jobs:
                 print("Nenhuma vaga nova para inserir no MySQL.")
                 connection.close()
-                return
+                return 0
 
             # A coluna category vem de uma migration manual, não do _ensure_schema
             cursor.execute("SHOW COLUMNS FROM jobs LIKE 'category'")
@@ -515,8 +540,12 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
                 """,
                 cache_records,
             )
-            print(f"✅ {len(records)} vagas sincronizadas com sucesso no MySQL!")
+            saved = len(records)
+            print(f"✅ {saved} vagas sincronizadas com sucesso no MySQL!")
 
         connection.close()
     except Exception as err:
         print(f"❌ Erro ao conectar/salvar no MySQL: {err}")
+        if raise_on_error:
+            raise
+    return saved

@@ -63,6 +63,46 @@ O `main.py` aplica as mesmas regras ao fim da coleta, sem opção de ignorar a t
 
 O workflow `.github/workflows/verify-jobs.yml` roda isso uma vez por dia e tem execução manual, com opções de simular e de ignorar a trava. O GitHub só agenda e mostra o botão depois que o arquivo está na branch padrão (`main`).
 
+## Painel de controle (Fase 3)
+
+API FastAPI com uma tela em `/admin` para ligar e desligar fontes, pedir execuções, ver erros e revisar a quarentena. Roda **somente em 127.0.0.1** e exige um token de admin.
+
+1. Aplique `migrations/002_fase3_painel.sql` no banco (manualmente; nada é criado sozinho). Sem essas tabelas, o `main.py` e o GitHub Actions continuam rodando todas as fontes.
+2. Gere um token e coloque no `.env` (mínimo de 24 caracteres; o painel não sobe sem ele):
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+   ```dotenv
+   ADMIN_TOKEN=cole_o_token_aqui
+   ```
+
+3. Em dois terminais, a partir desta pasta:
+
+   ```powershell
+   python -m scraper.panel          # API e tela: http://127.0.0.1:8765/admin
+   python -m scraper.panel.worker   # executa a fila (só um worker por banco)
+   ```
+
+   Os dois mostram ao iniciar o host e o nome do banco (nunca a senha). A porta pode ser trocada com `PANEL_PORT`; o endereço é fixo.
+
+Rotas (todas com `Authorization: Bearer <token>`, exceto `/health` e a página `/admin`):
+
+| Rota | O que faz |
+| --- | --- |
+| `GET /sources`, `PATCH /sources/{id}` | Lista as fontes; liga ou desliga (`{"enabled": false}`). O `main.py` pula as desligadas. |
+| `POST /sources/{id}/run` | Grava o pedido na fila e responde `202` com `run_id`. `409` se a fonte estiver desligada, na fila ou rodando. |
+| `GET /runs`, `GET /runs/{id}` | Execuções com início, fim, contagens e erro. |
+| `POST /runs/{id}/retry` | Repete uma execução que falhou (`409` se não falhou ou se já há outra ativa). |
+| `GET /jobs/staging` | Quarentena pendente, com o motivo da última tentativa de aprovação. |
+| `POST /jobs/{id}/approve`, `POST /jobs/{id}/reject` | `{id}` é o id da quarentena. Aprovar entra na fila do worker; rejeitar resolve o item e bloqueia a URL. |
+| `GET /metrics/summary` | Fontes, fila, execuções, quarentena, cache e vagas. |
+
+A quarentena guarda só a URL e um trecho do texto, então **aprovar** pede ao worker que baixe a página de novo (só HTTPS dos domínios de `ALLOWED_DISCOVERY_DOMAINS`, conferidos também após cada redirecionamento), extraia com o Gemini, normalize e valide. A aprovação não passa pelo cache de URLs nem pelas assinaturas. Se falhar (Gemini recusou, rede, validação), o item continua pendente com o motivo na tela e **nada é marcado como `dead`**.
+
+Testes do painel usam um MySQL local temporário (XAMPP em 127.0.0.1, banco `tmp_painel_*`, apagado ao final) e são pulados se ele não estiver disponível.
+
 ## Fase 2: descoberta e memória de erros
 
 O adaptador `ats_discovery` alterna diariamente entre dorks públicos do Serper para InHire, Sólides, Lever, Ashby e Greenhouse. Ele filtra URLs já persistidas no cache ou na tabela `jobs`, valida os hosts permitidos e baixa a página com o mesmo User-Agent e circuit breaker do cliente HTTP.
@@ -114,6 +154,7 @@ ADZUNA_APP_ID=seu_app_id
 ADZUNA_APP_KEY=sua_app_key
 GEMINI_API_KEY=sua_chave_gemini
 SERPER_API_KEY=sua_chave_serper
+ADMIN_TOKEN=token_do_painel_com_24_ou_mais_caracteres
 ```
 
 Use credenciais próprias e mantenha `.env`/`.env.local` fora do controle de versão (o `.gitignore` já os ignora). As variáveis `DB_*` configuram a conexão MySQL; `DB_USE_SSL` habilita SSL no scraper quando definido como `true`. As variáveis `ADZUNA_*` são necessárias para a Adzuna. `GEMINI_API_KEY` e `SERPER_API_KEY` habilitam a descoberta e extração da Fase 2; sem elas, as fontes da Fase 1 continuam executando.

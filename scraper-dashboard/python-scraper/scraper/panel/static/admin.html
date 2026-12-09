@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Painel do scraper</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <header>
+    <h1>Painel do scraper</h1>
+    <form id="login">
+      <input id="token" type="password" placeholder="Token de admin" autocomplete="off" aria-label="Token de admin">
+      <button type="submit">Entrar</button>
+    </form>
+    <span id="status" role="status"></span>
+  </header>
+
+  <main id="app" hidden>
+    <section>
+      <h2>Resumo</h2>
+      <div id="metrics" class="cards"></div>
+    </section>
+    <section>
+      <h2>Fontes</h2>
+      <table id="sources"></table>
+    </section>
+    <section>
+      <h2>Execuções <button id="refresh" type="button">Atualizar</button></h2>
+      <table id="runs"></table>
+    </section>
+    <section>
+      <h2>Quarentena</h2>
+      <p class="hint">Aprovar baixa a página de novo e tenta publicar a vaga. Se não der, o item continua aqui com o motivo.</p>
+      <div id="staging"></div>
+    </section>
+  </main>
+
+  <script src="/admin/app.js"></script>
+</body>
+</html>

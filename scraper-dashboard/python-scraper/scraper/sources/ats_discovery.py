@@ -39,6 +39,23 @@ ALLOWED_DISCOVERY_DOMAINS = (
 )
 
 
+def is_supported_discovery_url(url: str) -> bool:
+    """HTTPS e host dentro de ALLOWED_DISCOVERY_DOMAINS."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    hostname = (parts.hostname or "").lower()
+    return bool(
+        parts.scheme == "https"
+        and hostname
+        and any(
+            hostname == domain or hostname.endswith("." + domain)
+            for domain in ALLOWED_DISCOVERY_DOMAINS
+        )
+    )
+
+
 class AtsDiscoveryError(RuntimeError):
     pass
 
@@ -65,19 +82,7 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
 
     @staticmethod
     def _is_supported_url(url: str) -> bool:
-        try:
-            parts = urlsplit(url)
-        except ValueError:
-            return False
-        hostname = (parts.hostname or "").lower()
-        return bool(
-            parts.scheme == "https"
-            and hostname
-            and any(
-                hostname == domain or hostname.endswith("." + domain)
-                for domain in ALLOWED_DISCOVERY_DOMAINS
-            )
-        )
+        return is_supported_discovery_url(url)
 
     def _load_database_filters(self) -> None:
         lookups = (

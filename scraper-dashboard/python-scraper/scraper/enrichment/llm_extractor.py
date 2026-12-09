@@ -64,7 +64,13 @@ def extract_job_from_html(
     raw_html: str,
     *,
     client=None,
+    cache_rejection: bool = True,
 ) -> RawJob | None:
+    """Extrai a vaga da página.
+
+    Com cache_rejection=False (aprovação manual), uma página recusada pelo
+    modelo não é gravada como "dead": levanta RejectedJobPage com o motivo.
+    """
     try:
         parts = urlsplit(url)
     except ValueError as err:
@@ -94,6 +100,11 @@ def extract_job_from_html(
     )
 
     if not extracted.is_valid_job:
+        if not cache_rejection:
+            raise RejectedJobPage(
+                "O Gemini recusou a página: "
+                + (extracted.rejection_reason or "sem motivo informado")
+            )
         try:
             upsert_url_status(url, "dead", 200)
         except pymysql.MySQLError as err:
