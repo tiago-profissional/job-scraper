@@ -46,6 +46,17 @@ def test_seniority_unknown_is_none():
     assert normalize_seniority(None) is None
 
 
+def test_seniority_apprentice_is_intern():
+    for title in ("Jovem Aprendiz", "Aprendiz(Administrativo)", "Jovem Aprendiz- Recife",
+                  "APRENDIZ PRODUÇÃO - CE", "Programa de Aprendizes"):
+        assert normalize_seniority(title) == Seniority.INTERN, title
+
+
+def test_seniority_learning_is_not_apprentice():
+    assert normalize_seniority("Analista de Aprendizagem") is None
+    assert normalize_seniority("Engenheiro de Aprendizado de Máquina") is None
+
+
 def test_seniority_mid_level():
     assert normalize_seniority("Desenvolvedor Python Pleno") == Seniority.MID_LEVEL
 

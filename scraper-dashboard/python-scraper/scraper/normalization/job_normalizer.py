@@ -194,11 +194,18 @@ SENIORITY_KEYWORDS = [
 ]
 
 
+# "Aprendiz" costuma vir colado à pontuação ("Aprendiz(Administrativo)"), e
+# "aprendizagem"/"aprendizado" não podem contar.
+APPRENTICE_RE = re.compile(r"\baprendiz(es)?\b")
+
+
 def normalize_seniority(title: str | None) -> Seniority | None:
     """Detect seniority from a job title. Unknown -> None."""
     if not title:
         return None
     text = f" {clean_text(title).lower()} "
+    if APPRENTICE_RE.search(text):
+        return Seniority.INTERN
     for keyword, level in SENIORITY_KEYWORDS:
         if keyword in text:
             return level
