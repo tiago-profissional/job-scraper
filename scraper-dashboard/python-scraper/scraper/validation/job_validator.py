@@ -11,7 +11,6 @@ from scraper.normalization.job_normalizer import (
     is_github_url,
 )
 from scraper.storage.mysql_store import enqueue_quarantine, upsert_url_status
-from scraper.validation.tech_filter import is_tech_title
 
 ALLOWED_DOMAINS = {
     "adzuna": ("adzuna.com.br",),
@@ -202,8 +201,6 @@ def validate_job(
             reasons.append("unsupported_language")
         elif _is_outside_target_scope(job):
             reasons.append("outside_target_scope")
-        elif job.source == "adzuna" and not is_tech_title(job.title):
-            reasons.append("not_tech_job")
 
     # Filtro de validade por data de publicação
     if job.published_at:
