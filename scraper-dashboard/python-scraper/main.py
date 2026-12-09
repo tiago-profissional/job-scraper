@@ -1,3 +1,5 @@
+import sys
+
 import pymysql
 
 from scraper.models.job import NormalizedJob
@@ -25,15 +27,15 @@ from scraper.storage.json_store import (
     utc_now,
 )
 from scraper.storage.mysql_store import (
-    cleanup_dead_jobs,
     get_approved_signatures,
     get_blocked_url_hashes,
     persist_jobs_to_mysql,
 )
 from scraper.validation.job_validator import validate_job
+from scraper.verification.verify_jobs import verify_jobs
 
 
-def main() -> None:
+def main() -> int:
     adapters = [
         AdzunaAdapter(),
         RemotiveAdapter(),
@@ -147,8 +149,12 @@ def main() -> None:
 
     # Sincroniza vagas válidas e remove vagas expiradas do MySQL
     persist_jobs_to_mysql(total_valid_jobs)
-    cleanup_dead_jobs()
+    try:
+        return verify_jobs()  # 1 quando a trava dispara
+    except pymysql.MySQLError as err:
+        print(f"Erro durante a limpeza de vagas no MySQL: {err}")
+        return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

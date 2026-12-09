@@ -1,10 +1,12 @@
 """Verificação periódica das vagas salvas. Não coleta e não usa a API da Adzuna.
 
-    python -m scraper.verification.verify_jobs [--simular]
+    python -m scraper.verification.verify_jobs [--simular] [--ignorar-trava]
 
 Fontes que não são a Adzuna: a vaga só sai quando o link confirma (HTTP 404, 410
 ou aviso de vaga encerrada). Erro de rede, bloqueio e página ambígua mantêm a
 vaga. A Adzuna não tem os links testados: sai somente por idade.
+
+A trava suspende apenas a remoção por link. O main.py usa estas mesmas regras.
 """
 import argparse
 import re
@@ -24,6 +26,7 @@ from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS
 from scraper.storage.mysql_store import get_db_connection
 
 MAX_REMOVAL_PERCENT = 20
+MIN_DEAD_FOR_BRAKE = 5  # com poucas vagas, uma só já passaria do percentual
 GONE_STATUS_CODES = {404, 410}
 MAX_WORKERS = 5
 
@@ -156,7 +159,7 @@ def _delete_jobs(dead_ids: list[int]) -> tuple[int, int]:
     return removed_by_link, removed_by_age
 
 
-def verify_jobs(simulate: bool = False) -> int:
+def verify_jobs(simulate: bool = False, ignore_brake: bool = False) -> int:
     """Retorna o código de saída: 0 em caso de sucesso, 1 se a trava disparar."""
     rows, old_adzuna = _load_jobs()
 
@@ -173,20 +176,31 @@ def verify_jobs(simulate: bool = False) -> int:
     print(f"Links testados: {len(rows)} vagas, {len(dead_ids)} fora do ar.")
     print(f"Adzuna com mais de {MAX_JOB_AGE_DAYS} dias: {old_adzuna}.")
 
-    if len(dead_ids) * 100 > len(rows) * MAX_REMOVAL_PERCENT:
+    over_limit = (
+        len(dead_ids) >= MIN_DEAD_FOR_BRAKE
+        and len(dead_ids) * 100 > len(rows) * MAX_REMOVAL_PERCENT
+    )
+    braked = over_limit and not ignore_brake
+    if braked:
         print(
             f"ERRO: o teste de links removeria {len(dead_ids)} de {len(rows)} vagas "
-            f"(mais de {MAX_REMOVAL_PERCENT}%). Nada foi removido."
+            f"(mais de {MAX_REMOVAL_PERCENT}%). Nenhuma será removida pelo link; a "
+            "remoção por idade segue. Confira com --simular e, se estiver certo, "
+            "rode com --ignorar-trava."
         )
-        return 1
+        dead_ids = []
+    elif over_limit:
+        print("Aviso: trava ignorada a pedido.")
 
     if simulate:
-        print(f"Simulação: nada foi removido (seriam {len(dead_ids) + old_adzuna}).")
-        return 0
-
-    removed_by_link, removed_by_age = _delete_jobs(dead_ids)
-    print(f"Removidas: {removed_by_link} pelo link e {removed_by_age} por idade.")
-    return 0
+        print(
+            f"Simulação: nada foi removido (sairiam {len(dead_ids)} pelo link "
+            f"e {old_adzuna} por idade)."
+        )
+    else:
+        removed_by_link, removed_by_age = _delete_jobs(dead_ids)
+        print(f"Removidas: {removed_by_link} pelo link e {removed_by_age} por idade.")
+    return 1 if braked else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -194,11 +208,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--simular", action="store_true", help="mostra o que sairia, sem apagar nada"
     )
+    parser.add_argument(
+        "--ignorar-trava",
+        action="store_true",
+        help="remove pelo link mesmo acima do limite; use depois de ver a simulação",
+    )
     args = parser.parse_args(argv)
     # Títulos com caracteres raros não podem derrubar o console do Windows
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    return verify_jobs(simulate=args.simular)
+    return verify_jobs(simulate=args.simular, ignore_brake=args.ignorar_trava)
 
 
 if __name__ == "__main__":

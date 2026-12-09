@@ -1,5 +1,4 @@
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -14,37 +13,9 @@ try:
 except ImportError:
     pass
 
-from scraper.fetching.http_client import (
-    check_github_issue_job_posting,
-    check_url_alive,
-    hash_url,
-)
+from scraper.fetching.http_client import hash_url
 from scraper.deduplication.deduplicator import content_hash, content_key
-from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS
 from scraper.models.job import NormalizedJob
-from scraper.normalization.job_normalizer import (
-    extract_external_apply_url,
-    is_github_url,
-)
-
-# Ignora falhas transitórias de rede; remove apenas links ou vagas comprovadamente inválidos.
-CONFIRMED_DEAD_PREFIXES = (
-    "github_issue_not_valid_job",
-    "github_issue_closed",
-    "soft_404_expired_job",
-    "soft_404_title_error",
-    "soft_404_no_job_signals",
-    "soft_404_thin_or_empty_page",
-    "soft_404_learned_signature",
-    "soft_404_redirected_to_listing",
-    "soft_404_redirected_to_search",
-    "soft_404_adzuna_redirect",
-    "dead_link_404",
-    "dead_link_410",
-    "missing_apply_url",
-    "invalid_apply_url",
-    "github_apply_url_not_allowed",
-)
 
 REQUIRED_COLUMNS: dict[str, str] = {
     "source": "VARCHAR(50) NOT NULL DEFAULT 'unknown'",
@@ -549,137 +520,3 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
         connection.close()
     except Exception as err:
         print(f"❌ Erro ao conectar/salvar no MySQL: {err}")
-
-
-def _check_stored_row(row: tuple) -> tuple[int, str, str, str | None]:
-    """Retorna (id, título, motivo, apply_url inferida) para uma linha salva."""
-    job_id, title, source, source_url, apply_url, description = row
-    # Adzuna sai somente por idade (cleanup_dead_jobs): abrir os links levaria a
-    # bloqueios e limites, que não provam que a vaga acabou.
-    if source == "adzuna":
-        return job_id, title, "", None
-    parts = urlsplit(source_url or "")
-    is_github_issue = parts.hostname == "github.com" and "/issues/" in parts.path
-
-    if is_github_issue:
-        is_valid_job, issue_reason = check_github_issue_job_posting(source_url)
-        if not is_valid_job:
-            if issue_reason.startswith(CONFIRMED_DEAD_PREFIXES):
-                return job_id, title, issue_reason, None
-            return job_id, title, "", None
-    elif source_url:
-        alive, reason = check_url_alive(source_url, source=source)
-        if not alive:
-            if reason.startswith(CONFIRMED_DEAD_PREFIXES):
-                return job_id, title, reason, None
-            return job_id, title, "", None
-
-    target_apply = apply_url
-    inferred_apply_url = None
-    if (
-        is_github_issue
-        and description
-        and (not target_apply or is_github_url(target_apply))
-    ):
-        extracted_url = extract_external_apply_url(description)
-        if extracted_url:
-            target_apply = extracted_url
-            inferred_apply_url = extracted_url
-    elif (
-        not target_apply
-        and source in {
-            "adzuna",
-            "remotive",
-            "arbeitnow",
-            "greenhouse",
-            "ashby",
-            "lever",
-            "smartrecruiters",
-            "workable",
-            "breezy",
-        }
-        and source_url
-        and not is_github_url(source_url)
-    ):
-        target_apply = source_url
-        inferred_apply_url = source_url
-
-    if not target_apply:
-        return job_id, title, "missing_apply_url", None
-
-    try:
-        apply_parts = urlsplit(target_apply)
-    except ValueError:
-        return job_id, title, "invalid_apply_url", None
-    if apply_parts.scheme not in ("http", "https") or not apply_parts.hostname:
-        return job_id, title, "invalid_apply_url", None
-    if is_github_url(target_apply):
-        return job_id, title, "github_apply_url_not_allowed", None
-
-    if target_apply and target_apply != source_url:
-        alive, reason = check_url_alive(target_apply, require_job_posting=False)
-        if not alive and reason.startswith(CONFIRMED_DEAD_PREFIXES):
-            return job_id, title, f"apply_{reason}", None
-        if not alive:
-            return job_id, title, "", None
-
-    return job_id, title, "", inferred_apply_url
-
-
-def _is_confirmed_dead_reason(reason: str) -> bool:
-    if reason.startswith("apply_"):
-        reason = reason[len("apply_"):]
-    return reason.startswith(CONFIRMED_DEAD_PREFIXES)
-
-
-def cleanup_dead_jobs(max_workers: int = 10) -> None:
-    """Revalida vagas antigas e remove apenas casos comprovadamente inválidos."""
-    print("🧹 Verificando vagas antigas no MySQL para limpeza...")
-    try:
-        connection = get_db_connection()
-        with connection.cursor() as cursor:
-            _ensure_schema(cursor)
-            cursor.execute(
-                "SELECT id, title, source, source_url, apply_url, description FROM jobs"
-            )
-            rows = cursor.fetchall()
-
-            if not rows:
-                print("Nenhuma vaga no banco para revalidar.")
-                return
-
-            dead_ids: list[int] = []
-            apply_url_updates: list[tuple[str, int]] = []
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = [executor.submit(_check_stored_row, row) for row in rows]
-                for future in as_completed(futures):
-                    job_id, title, reason, inferred_apply_url = future.result()
-                    if _is_confirmed_dead_reason(reason):
-                        dead_ids.append(job_id)
-                        print(f"🗑️ Removendo vaga expirada [{job_id}] '{title}': {reason}")
-                    elif inferred_apply_url:
-                        apply_url_updates.append((inferred_apply_url, job_id))
-
-            if apply_url_updates:
-                cursor.executemany(
-                    "UPDATE jobs SET apply_url = %s WHERE id = %s",
-                    apply_url_updates,
-                )
-            if dead_ids:
-                placeholders = ", ".join(["%s"] * len(dead_ids))
-                cursor.execute(f"DELETE FROM jobs WHERE id IN ({placeholders})", dead_ids)
-                print(f"✅ Limpeza concluída: {len(dead_ids)} vagas mortas removidas.")
-            else:
-                print("✅ Limpeza concluída: nenhuma vaga expirada encontrada no banco.")
-
-            cursor.execute(
-                "DELETE FROM jobs WHERE source = 'adzuna' AND "
-                "COALESCE(published_at, fetched_at) < "
-                "DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s DAY)",
-                (MAX_JOB_AGE_DAYS,),
-            )
-            print(f"🗑️ Vagas da Adzuna com mais de {MAX_JOB_AGE_DAYS} dias: {cursor.rowcount} removidas.")
-
-        connection.close()
-    except Exception as err:
-        print(f"❌ Erro durante a limpeza de vagas no MySQL: {err}")

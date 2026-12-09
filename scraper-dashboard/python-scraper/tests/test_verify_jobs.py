@@ -4,7 +4,12 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from scraper.verification.verify_jobs import check_link, main, verify_jobs
+from scraper.verification.verify_jobs import (
+    _check_job,
+    check_link,
+    main,
+    verify_jobs,
+)
 
 MODULE = "scraper.verification.verify_jobs"
 URL = "https://careers.example.com/jobs/1"
@@ -110,28 +115,49 @@ def run(total, dead, *, old_adzuna=3, **options):
     return code, [args for args in sqls if args[0].startswith("DELETE")], sqls, check_url
 
 
-def test_removes_up_to_the_limit():
-    code, deletes, sqls, check_url = run(total=10, dead=2)
+def test_removes_dead_links_and_old_adzuna():
+    code, deletes, sqls, check_url = run(total=30, dead=6)
 
-    assert code == 0
-    assert deletes[0][1] == [0, 1]
+    assert code == 0  # 6 de 30 = 20%, no limite
+    assert deletes[0][1] == [0, 1, 2, 3, 4, 5]
     assert "source = 'adzuna'" in deletes[1][0] and deletes[1][1] == (45,)
     assert "source <> 'adzuna'" in sqls[0][0]
-    assert check_url.call_count == 10  # source_url igual a apply_url: um teste só
+    assert check_url.call_count == 30  # source_url igual a apply_url: um teste só
 
 
-@pytest.mark.parametrize("simulate", [False, True])
-def test_brake_removes_nothing_above_twenty_percent(simulate):
-    code, deletes, _, _ = run(total=10, dead=3, simulate=simulate)
-
-    assert code == 1
-    assert deletes == []
-
-
-def test_simulation_removes_nothing():
-    code, deletes, _, _ = run(total=10, dead=1, simulate=True)
+@pytest.mark.parametrize("total, dead", [(4, 4), (10, 4), (1, 1)])
+def test_brake_needs_at_least_five_dead_jobs(total, dead):
+    code, deletes, _, _ = run(total=total, dead=dead)
 
     assert code == 0
+    assert deletes[0][1] == list(range(dead))
+
+
+@pytest.mark.parametrize("total, dead", [(5, 5), (24, 5), (100, 21)])
+def test_brake_holds_only_the_link_removal(total, dead):
+    code, deletes, _, _ = run(total=total, dead=dead)
+
+    assert code == 1
+    assert len(deletes) == 1  # só a da Adzuna, por idade
+    assert "source = 'adzuna'" in deletes[0][0]
+
+
+def test_brake_can_be_ignored():
+    code, deletes, _, _ = run(total=10, dead=5, ignore_brake=True)
+
+    assert code == 0
+    assert deletes[0][1] == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    "dead, ignore_brake, expected", [(1, False, 0), (5, False, 1), (5, True, 0)]
+)
+def test_simulation_removes_nothing(dead, ignore_brake, expected):
+    code, deletes, _, _ = run(
+        total=10, dead=dead, simulate=True, ignore_brake=ignore_brake
+    )
+
+    assert code == expected
     assert deletes == []
 
 
@@ -142,7 +168,25 @@ def test_without_testable_jobs_still_removes_adzuna_by_age():
     assert len(deletes) == 1
 
 
-def test_command_line_flag():
+def test_removes_job_with_dead_apply_url():
+    job = (1, "Vaga", "remotive", URL, URL + "/apply", "x")
+
+    def get(url, **options):
+        return page(404 if url.endswith("/apply") else 200, url=url)
+
+    with patch(f"{MODULE}.httpx.get", side_effect=get):
+        assert _check_job(job) == "http_404"
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        ([], {"simulate": False, "ignore_brake": False}),
+        (["--simular"], {"simulate": True, "ignore_brake": False}),
+        (["--ignorar-trava"], {"simulate": False, "ignore_brake": True}),
+    ],
+)
+def test_command_line_flags(argv, expected):
     with patch(f"{MODULE}.verify_jobs", return_value=1) as verify:
-        assert main(["--simular"]) == 1
-    verify.assert_called_once_with(simulate=True)
+        assert main(argv) == 1
+    verify.assert_called_once_with(**expected)

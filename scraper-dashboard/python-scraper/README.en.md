@@ -28,7 +28,7 @@ The pipeline may limit results per page or source, depending on each adapter's i
 3. The validator rejects records that do not meet the data integrity rules.
 4. Accepted raw payloads and normalized listings are merged into JSON files.
 5. Valid listings are synchronized with the MySQL `jobs` table.
-6. Stored listings and application links are revalidated; only records confirmed to be invalid are removed.
+6. Stored listings are verified: non-Adzuna jobs are removed only on HTTP 404, 410 or a closed-job notice; Adzuna jobs are removed after 45 days. See the Portuguese README for the safety limit and the standalone command.
 
 Network failures and other transient errors are not, by themselves, considered proof that a listing has expired.
 

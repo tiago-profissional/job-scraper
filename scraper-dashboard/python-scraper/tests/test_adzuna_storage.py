@@ -1,12 +1,10 @@
-"""Gravação e limpeza no MySQL, com cursor falso (sem banco)."""
+"""Gravação no MySQL, com cursor falso (sem banco)."""
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from scraper.models.job import NormalizedJob
 from scraper.storage.mysql_store import (
     REQUIRED_COLUMNS,
-    _check_stored_row,
-    cleanup_dead_jobs,
     persist_jobs_to_mysql,
 )
 
@@ -87,29 +85,3 @@ def test_identical_stored_job_is_still_updated():
     _, records = persist([job], rows=[("Enfermeiro", "Acme", "Recife", "Pernambuco", "mesmo-hash")])
 
     assert len(records) == 1
-
-
-def test_cleanup_never_opens_adzuna_links():
-    row = (1, "Enfermeiro", "adzuna", "https://www.adzuna.com.br/details/1", None, "x")
-    with patch(
-        "scraper.storage.mysql_store.check_url_alive",
-        side_effect=AssertionError("abriu link"),
-    ):
-        assert _check_stored_row(row) == (1, "Enfermeiro", "", None)
-
-
-def test_cleanup_removes_adzuna_jobs_only_by_age():
-    row = (1, "Enfermeiro", "adzuna", "https://www.adzuna.com.br/details/1", None, "x")
-    connection, cursor = fake_connection(rows=[row])
-    with (
-        patch("scraper.storage.mysql_store.get_db_connection", return_value=connection),
-        patch("scraper.storage.mysql_store._ensure_schema"),
-    ):
-        cleanup_dead_jobs(max_workers=1)
-
-    deletes = [c.args for c in cursor.execute.call_args_list if c.args[0].startswith("DELETE")]
-    assert len(deletes) == 1
-    sql, params = deletes[0]
-    assert "source = 'adzuna'" in sql
-    assert "COALESCE(published_at, fetched_at)" in sql
-    assert params == (45,)

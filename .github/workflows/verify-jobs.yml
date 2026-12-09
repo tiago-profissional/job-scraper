@@ -9,6 +9,10 @@ on:
         description: 'Simular (não apaga nada)'
         type: boolean
         default: false
+      ignorar_trava:
+        description: 'Ignorar a trava (use depois de ver a simulação)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,4 +48,7 @@ jobs:
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_NAME: ${{ secrets.DB_NAME }}
-        run: python -m scraper.verification.verify_jobs ${{ inputs.simular && '--simular' || '' }}
+        run: >-
+          python -m scraper.verification.verify_jobs
+          ${{ inputs.simular && '--simular' || '' }}
+          ${{ inputs.ignorar_trava && '--ignorar-trava' || '' }}

@@ -41,7 +41,7 @@ O pipeline pode limitar resultados por página ou por fonte, conforme a implemen
 3. O validador rejeita registros que não atendem às regras de integridade.
 4. Os payloads brutos aceitos e as vagas normalizadas são mesclados nos arquivos JSON.
 5. As vagas válidas são sincronizadas com a tabela `jobs` do MySQL.
-6. Vagas armazenadas e links de candidatura são revalidados; só registros comprovadamente inválidos são removidos.
+6. As vagas salvas passam pela [verificação](#verificação-periódica-das-vagas), com as mesmas regras do comando separado.
 
 Falhas de rede e outros erros transitórios não são, por si sós, considerados prova de que uma vaga expirou.
 
@@ -56,9 +56,12 @@ python -m scraper.verification.verify_jobs             # remove
 
 - Fontes que não são a Adzuna: a vaga só sai com HTTP 404, 410 ou aviso de vaga encerrada. Erro de rede, bloqueio e página ambígua mantêm a vaga.
 - Adzuna: nenhum link é aberto; saem as vagas com mais de 45 dias.
-- Trava: se o teste de links for remover mais de 20% das vagas testadas, nada é removido (nem as da Adzuna) e o comando termina com erro.
+- Trava: se houver pelo menos 5 vagas fora do ar e elas passarem de 20% das testadas, nenhuma é removida pelo link e o comando termina com erro. A Adzuna continua saindo por idade.
+- Para remover mesmo assim, confira a simulação e rode com `--ignorar-trava`.
 
-O workflow `.github/workflows/verify-jobs.yml` roda isso uma vez por dia e tem execução manual, com opção de simular. O GitHub só agenda e mostra o botão depois que o arquivo está na branch padrão (`main`).
+O `main.py` aplica as mesmas regras ao fim da coleta, sem opção de ignorar a trava.
+
+O workflow `.github/workflows/verify-jobs.yml` roda isso uma vez por dia e tem execução manual, com opções de simular e de ignorar a trava. O GitHub só agenda e mostra o botão depois que o arquivo está na branch padrão (`main`).
 
 ## Fase 2: descoberta e memória de erros
 
