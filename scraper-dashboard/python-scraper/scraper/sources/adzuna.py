@@ -15,7 +15,7 @@ RESULTS_PER_PAGE = 50
 MAX_JOBS = 5000
 MAX_CALLS = 150
 PAUSE_SECONDS = 3
-MAX_PAGE_ATTEMPTS = 3  # depois disso o estado é abandonado nesta execução
+MAX_PAGE_ATTEMPTS = 6  # falhas 5xx da Adzuna já se resolveram na 4ª tentativa
 REFUSAL_STATUS_CODES = {401, 403, 429}  # limite de uso ou acesso negado
 
 # A Adzuna devolve alguns estados sem acento.

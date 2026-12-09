@@ -131,7 +131,7 @@ def test_discover_keeps_results_and_stops_when_refused(monkeypatch, capsys, stat
     assert "segredo" not in capsys.readouterr().out
 
 
-def test_discover_gives_up_on_a_state_after_three_server_errors(monkeypatch, capsys):
+def test_discover_gives_up_on_a_state_after_six_server_errors(monkeypatch, capsys):
     def answer(state, page):
         if state == "Alagoas":
             raise http_error(503)
@@ -142,7 +142,7 @@ def test_discover_gives_up_on_a_state_after_three_server_errors(monkeypatch, cap
     items = adzuna.AdzunaAdapter().discover()
 
     assert len(items) == 8
-    assert [c["where"] for c in calls].count("Alagoas") == 3
+    assert [c["where"] for c in calls].count("Alagoas") == 6
     output = capsys.readouterr().out
     assert "HTTPStatusError" in output
     assert "segredo" not in output
@@ -222,3 +222,22 @@ def test_tracking_and_app_params_are_removed_from_links():
     assert job.apply_url == clean
     assert "meu-app-id" not in job.model_dump_json()
     assert str(adapter.parse(item).source_url) == clean
+
+
+def test_discover_recovers_a_state_that_failed_a_few_times(monkeypatch):
+    attempts = []
+
+    def answer(state, page):
+        if state != "Bahia":
+            return {"results": []}
+        attempts.append(page)
+        if len(attempts) <= 3:
+            raise http_error(503)
+        return {"results": [make_item("1")]}
+
+    fake_api(monkeypatch, answer)
+
+    items = adzuna.AdzunaAdapter().discover()
+
+    assert attempts == [1, 1, 1, 1]
+    assert [item["id"] for item in items] == ["1"]
