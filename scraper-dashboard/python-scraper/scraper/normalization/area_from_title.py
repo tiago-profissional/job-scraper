@@ -1,12 +1,13 @@
 """Deduz a área da vaga pelo título, quando a fonte não informa a categoria.
 
-Os nomes são os mesmos de AREAS em sources/adzuna.py, que o portal lista no
-filtro "Área". Regras:
-- estágio, aprendiz e trainee são sempre "Estágio";
+Os nomes são os mesmos de AREAS em sources/adzuna.py, mais "Segurança", que a
+Adzuna não tem. O portal lista no filtro "Área" o que estiver no banco. Regras:
 - vale o primeiro termo reconhecido no título, porque ele costuma começar pela
   função ("Vendedor de material de construção" é Vendas);
 - termos genéricos ("atendente", "loja") só decidem se não houver outro;
-- sem termo reconhecido, ou função sem área própria (vigilante, manicure),
+- estágio, aprendiz e trainee vão para a área do título ("Estágio em TI" é
+  Tecnologia) e só ficam em "Estágio" quando não der para saber;
+- sem termo reconhecido, ou função sem área própria (manicure, detetive),
   fica "Outros".
 
 Os padrões são comparados com o título sem acentos e em minúsculas, e cada
@@ -25,10 +26,14 @@ _INTERNSHIP = r"estagios?|estagiari[oa]s?|aprendiz(es)?|trainees?"
 _SPECIFIC = {
     # Funções sem área própria: reconhecidas para um termo genérico não decidir.
     UNKNOWN: (
-        r"vigilante|vigia|porteir[oa]|portaria|controlador(a)? de acesso|^seguranca|"
         r"manicure|pedicure|cabeleireir[oa]|barbeiro|esteticista|sobrancelha|"
         r"detetive|adestrador|banhista|tosador(a)?|dog ?walker|funerari[oa]|"
         r"(cuidador|passeador)(a)? de (caes|cachorros?|gatos?|pets?)"
+    ),
+    # "^seguranca" é a função; do trabalho, da informação e eletrônica têm regra própria.
+    "Segurança": (
+        r"vigilante|vigia|porteir[oa]|portaria|controlador(a)? de acesso|agente de seguranca|"
+        r"seguranca patrimonial|^seguranca"
     ),
     "Saúde": (
         r"enfermeir[oa]|enfermagem|\benf\b|farmaceutic[oa]|auxiliar de farmacia|medic[oa]|"
@@ -65,7 +70,7 @@ _SPECIFIC = {
         r"expert em interacao|contact center"
     ),
     "Varejo": (
-        r"operador(a)? de (caixa|loja|cartoes|frios)|^caixa|repositor(a)?|reposicao|"
+        r"operador(a)? de (caixa|loja|cartoes|frios)|ope? de caixa|^caixa|repositor(a)?|reposicao|"
         r"empacotador(a)?|balconista|cartazista|frentista|"
         r"(gerente|subgerente|lider|supervisor(a)?|auxiliar|assistente|fiscal|orientador(a)?) "
         r"(de |da )?loja|atendente de loja|"
@@ -162,6 +167,35 @@ _GENERIC = {
     "Turismo": r"aeroporto",
 }
 
+# Título de estágio costuma trazer o curso, e não a função.
+_COURSES = {
+    # Nome de conselho profissional é a instituição, não o curso.
+    UNKNOWN: r"conselho (regional|federal) de \w+",
+    "Saúde": r"farmacia|psicologia|avaliacao psicologica|biomedicina|educacao fisica",
+    "RH": r"psicologia organizacional",
+    "Tecnologia": (
+        r"tecnologia(?! em\b)|tecnologia da informacao|sistemas? de informacao|"
+        r"ciencias? da computacao|desenvolvimento de sistemas|business intelligence|power bi|"
+        r"\bt i\b|dados"
+    ),
+    "Finanças": r"economia|ciencias economicas|fiscal|pagamentos",
+    "Marketing": r"marketink|assessoria de imprensa|criador(es)? de conteudos?",
+    "Design": r"design|edicao de imagem",
+    "Atendimento": r"customer experience",
+    "Varejo": r"servicos? de supermercado",
+    "Hotelaria": r"gastronomia",
+    "Educação": r"educacao|letras",
+}
+
+# Em título de estágio, nome de empresa ou de local ("Aprendiz Atacadão",
+# "Estágio Hospital X", "CL Consultoria") não diz o que a pessoa vai fazer.
+_INTERNSHIP_GENERIC = {
+    "Atendimento": _GENERIC["Atendimento"],
+    "Varejo": r"loja|varejo",
+    "Vendas": _GENERIC["Vendas"],
+    "Saúde": r"saude",
+}
+
 # "(a)", segmento da empresa e etiquetas de setor, como "[Distribuição]".
 _ASIDES = re.compile(r"\(([^)]*)\)|\[([^\]]*)\]")
 
@@ -172,6 +206,11 @@ def _compile(rules: dict[str, str]) -> list[tuple[str, re.Pattern]]:
 
 _INTERNSHIP_RE = re.compile(rf"\b(?:{_INTERNSHIP})\b")
 _TIERS = (_compile(_SPECIFIC), _compile(_GENERIC))
+_INTERNSHIP_TIERS = (
+    _compile({area: rule for area, rule in _SPECIFIC.items() if area != "Consultoria"})
+    + _compile(_COURSES),
+    _compile(_INTERNSHIP_GENERIC),
+)
 
 
 def _plain(title: str) -> str:
@@ -180,8 +219,8 @@ def _plain(title: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text))
 
 
-def _match(text: str) -> str | None:
-    for rules in _TIERS:
+def _match(text: str, tiers: tuple) -> str | None:
+    for rules in tiers:
         found = []
         for order, (area, pattern) in enumerate(rules):
             match = pattern.search(text)
@@ -195,9 +234,10 @@ def _match(text: str) -> str | None:
 
 def area_from_title(title: str | None) -> str:
     title = title or ""
-    if _INTERNSHIP_RE.search(_plain(title)):
-        return "Estágio"
+    internship = _INTERNSHIP_RE.search(_plain(title)) is not None
+    tiers = _INTERNSHIP_TIERS if internship else _TIERS
     # O que está entre parênteses ou colchetes só vale se o resto não disser nada.
     outside = _ASIDES.sub(" ", title)
     inside = " ".join(a or b for a, b in _ASIDES.findall(title))
-    return _match(_plain(outside)) or _match(_plain(inside)) or UNKNOWN
+    area = _match(_plain(outside), tiers) or _match(_plain(inside), tiers) or UNKNOWN
+    return "Estágio" if internship and area == UNKNOWN else area
