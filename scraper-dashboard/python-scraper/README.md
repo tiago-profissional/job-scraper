@@ -45,6 +45,21 @@ O pipeline pode limitar resultados por página ou por fonte, conforme a implemen
 
 Falhas de rede e outros erros transitórios não são, por si sós, considerados prova de que uma vaga expirou.
 
+## Verificação periódica das vagas
+
+Comando separado que só verifica as vagas salvas, sem coletar e sem chamar a API da Adzuna. Execute a partir de `scraper-dashboard/python-scraper`:
+
+```powershell
+python -m scraper.verification.verify_jobs --simular   # mostra o que sairia
+python -m scraper.verification.verify_jobs             # remove
+```
+
+- Fontes que não são a Adzuna: a vaga só sai com HTTP 404, 410 ou aviso de vaga encerrada. Erro de rede, bloqueio e página ambígua mantêm a vaga.
+- Adzuna: nenhum link é aberto; saem as vagas com mais de 45 dias.
+- Trava: se o teste de links for remover mais de 20% das vagas testadas, nada é removido (nem as da Adzuna) e o comando termina com erro.
+
+O workflow `.github/workflows/verify-jobs.yml` roda isso uma vez por dia e tem execução manual, com opção de simular. O GitHub só agenda e mostra o botão depois que o arquivo está na branch padrão (`main`).
+
 ## Fase 2: descoberta e memória de erros
 
 O adaptador `ats_discovery` alterna diariamente entre dorks públicos do Serper para InHire, Sólides, Lever, Ashby e Greenhouse. Ele filtra URLs já persistidas no cache ou na tabela `jobs`, valida os hosts permitidos e baixa a página com o mesmo User-Agent e circuit breaker do cliente HTTP.
