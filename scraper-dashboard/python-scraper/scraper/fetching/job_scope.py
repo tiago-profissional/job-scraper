@@ -1,6 +1,19 @@
 import re
 import unicodedata
 
+MAX_JOB_AGE_DAYS = 45
+
+NORTHEAST_STATES = (
+    "Alagoas",
+    "Bahia",
+    "Ceará",
+    "Maranhão",
+    "Paraíba",
+    "Pernambuco",
+    "Piauí",
+    "Rio Grande do Norte",
+    "Sergipe",
+)
 
 TARGET_TERMS = (
     "brazil",

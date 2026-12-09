@@ -1,3 +1,6 @@
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
 import httpx
 import pytest
 
@@ -5,15 +8,57 @@ import scraper.fetching.adzuna_client as adzuna_client
 import scraper.sources.adzuna as adzuna
 from scraper.normalization.job_normalizer import normalize_job
 
+STATES = [
+    "Alagoas", "Bahia", "Ceará", "Maranhão", "Paraíba",
+    "Pernambuco", "Piauí", "Rio Grande do Norte", "Sergipe",
+]
 
-def make_item(job_id, title="Desenvolvedor", company="Acme", place="Recife, Pernambuco"):
+
+@pytest.fixture(autouse=True)
+def no_pause_and_no_links_opened(monkeypatch):
+    pauses = []
+    monkeypatch.setattr(adzuna.time, "sleep", pauses.append)
+    with patch("scraper.fetching.http_client.httpx.get", side_effect=AssertionError("abriu link")):
+        yield pauses
+
+
+def make_item(job_id, title=None, company="Acme", state="Pernambuco", city="Recife", age_days=1):
+    created = datetime.now(timezone.utc) - timedelta(days=age_days)
     return {
         "id": job_id,
-        "title": title,
+        "title": f"Vendedor {job_id}" if title is None else title,
         "company": {"display_name": company},
-        "location": {"display_name": place},
+        "description": "Atendimento aos clientes da loja, organização do estoque e apoio "
+        "ao fechamento de caixa em horário comercial.",
+        "location": {
+            "display_name": f"{city}, {state}",
+            "area": ["Brasil", "Nordeste", state, city],
+        },
         "redirect_url": f"https://www.adzuna.com.br/details/{job_id}",
+        "created": created.isoformat(),
+        "category": {"tag": "sales-jobs", "label": "Sales Jobs"},
     }
+
+
+def full_page(state, page):
+    return {"results": [make_item(f"{STATES.index(state)}{page:03}{n:02}") for n in range(50)]}
+
+
+def http_error(status):
+    request = httpx.Request("GET", "https://api.example.com/?app_key=segredo")
+    response = httpx.Response(status, request=request)
+    return httpx.HTTPStatusError("app_key=segredo", request=request, response=response)
+
+
+def fake_api(monkeypatch, answer):
+    calls = []
+
+    def fake_search(**kwargs):
+        calls.append(kwargs)
+        return answer(kwargs["where"], kwargs["page"])
+
+    monkeypatch.setattr(adzuna, "search_jobs", fake_search)
+    return calls
 
 
 def test_search_jobs_asks_for_json(monkeypatch):
@@ -32,52 +77,114 @@ def test_search_jobs_asks_for_json(monkeypatch):
     assert sent["Accept"] == "application/json"
 
 
-def test_discover_searches_each_northeast_state_with_50_results(monkeypatch):
-    calls = []
-
-    def fake_search(**kwargs):
-        calls.append(kwargs)
-        return {"results": []}
-
-    monkeypatch.setattr(adzuna, "search_jobs", fake_search)
+def test_discover_searches_every_state_without_keyword(monkeypatch):
+    calls = fake_api(monkeypatch, lambda state, page: {"results": []})
 
     adzuna.AdzunaAdapter().discover()
 
-    assert [call["where"] for call in calls] == [
-        "Alagoas", "Bahia", "Ceará", "Maranhão", "Paraíba",
-        "Pernambuco", "Piauí", "Rio Grande do Norte", "Sergipe",
+    assert [call["where"] for call in calls] == STATES
+    for call in calls:
+        assert call["what"] == ""
+        assert call["results_per_page"] == 50
+        assert call["max_days_old"] == 45
+        assert call["max_retries"] == 1
+
+
+def test_discover_alternates_states_and_stops_at_150_calls(
+    monkeypatch, no_pause_and_no_links_opened
+):
+    calls = fake_api(monkeypatch, full_page)
+
+    items = adzuna.AdzunaAdapter().discover(max_jobs=100_000)
+
+    assert len(calls) == 150
+    assert [(c["where"], c["page"]) for c in calls[:10]] == [
+        *((state, 1) for state in STATES),
+        ("Alagoas", 2),
     ]
-    assert all(call["results_per_page"] == 50 and call["page"] == 1 for call in calls)
+    assert len(items) == 150 * 50
+    assert no_pause_and_no_links_opened == [3] * 149
 
 
-def test_discover_removes_duplicates_across_states(monkeypatch):
-    by_state = {
-        "Bahia": [make_item("1"), make_item("2", title="  DESENVOLVEDOR ")],
-        "Ceará": [make_item("1", title="Outro título"), make_item("3", company="Beta")],
-    }
-    monkeypatch.setattr(
-        adzuna, "search_jobs", lambda **kw: {"results": by_state.get(kw["where"], [])}
-    )
+def test_discover_stops_at_5000_jobs(monkeypatch):
+    calls = fake_api(monkeypatch, full_page)
+
+    items = adzuna.AdzunaAdapter().discover()
+
+    assert len(items) == 5000
+    assert len(calls) == 100
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_discover_keeps_results_and_stops_when_refused(monkeypatch, capsys, status):
+    def answer(state, page):
+        if state == "Ceará":
+            raise http_error(status)
+        return {"results": [make_item(str(STATES.index(state)))]}
+
+    calls = fake_api(monkeypatch, answer)
+
+    items = adzuna.AdzunaAdapter().discover()
+
+    assert [item["id"] for item in items] == ["0", "1"]
+    assert len(calls) == 3
+    assert "segredo" not in capsys.readouterr().out
+
+
+def test_discover_gives_up_on_a_state_after_three_server_errors(monkeypatch, capsys):
+    def answer(state, page):
+        if state == "Alagoas":
+            raise http_error(503)
+        return {"results": [make_item(str(STATES.index(state)))]}
+
+    calls = fake_api(monkeypatch, answer)
+
+    items = adzuna.AdzunaAdapter().discover()
+
+    assert len(items) == 8
+    assert [c["where"] for c in calls].count("Alagoas") == 3
+    output = capsys.readouterr().out
+    assert "HTTPStatusError" in output
+    assert "segredo" not in output
+
+
+def test_discover_keeps_only_complete_recent_unique_northeast_jobs(monkeypatch):
+    results = [
+        make_item("1", title="Enfermeiro"),
+        make_item("1", title="Mesmo link"),
+        make_item("2", title="  ENFERMEIRO "),  # mesmo título + empresa + cidade
+        make_item("3", title="Enfermeiro", city="Olinda"),
+        make_item("4", title=""),
+        make_item("5", company=""),
+        make_item("6") | {"description": "curta"},
+        make_item("7", state="São Paulo", city="Santos"),
+        make_item("8", age_days=46),
+    ]
+    fake_api(monkeypatch, lambda state, page: {"results": results if state == "Bahia" else []})
 
     items = adzuna.AdzunaAdapter().discover()
 
     assert [item["id"] for item in items] == ["1", "3"]
 
 
-def test_discover_continues_after_error_without_printing_the_url(monkeypatch, capsys):
-    def fake_search(**kwargs):
-        if kwargs["where"] == "Alagoas":
-            raise httpx.ConnectError("https://api.example.com/?app_key=segredo")
-        return {"results": [make_item(kwargs["where"], place=kwargs["where"])]}
+@pytest.mark.parametrize(
+    ("category", "area"),
+    [
+        ({"tag": "it-jobs"}, "Tecnologia"),
+        ({"tag": "healthcare-nursing-jobs"}, "Saúde"),
+        ({"tag": "sales-jobs"}, "Vendas"),
+        ({"tag": "admin-jobs"}, "Administrativo"),
+        ({"tag": "unknown"}, "Outros"),
+        ({"tag": "categoria-nova"}, "Outros"),
+        (None, "Outros"),
+    ],
+)
+def test_area_comes_from_adzuna_category(category, area):
+    item = make_item("1") | {"category": category}
 
-    monkeypatch.setattr(adzuna, "search_jobs", fake_search)
+    job = normalize_job(adzuna.AdzunaAdapter().parse(item))
 
-    items = adzuna.AdzunaAdapter().discover()
-    output = capsys.readouterr().out
-
-    assert len(items) == 8
-    assert "ConnectError" in output
-    assert "segredo" not in output
+    assert job.category == area
 
 
 @pytest.mark.parametrize(
@@ -89,8 +196,7 @@ def test_discover_continues_after_error_without_printing_the_url(monkeypatch, ca
     ],
 )
 def test_state_is_saved_with_accent(received, expected, city):
-    item = make_item("1", place=f"{city}, {received}")
-    item["location"]["area"] = ["Brasil", "Nordeste", received, city]
+    item = make_item("1", state=received, city=city)
 
     job = normalize_job(adzuna.AdzunaAdapter().parse(item))
 

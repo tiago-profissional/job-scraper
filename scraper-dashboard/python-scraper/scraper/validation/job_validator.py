@@ -4,7 +4,11 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from scraper.fetching.http_client import check_url_alive, is_github_issue_job_posting
-from scraper.fetching.job_scope import matches_target_scope
+from scraper.fetching.job_scope import (
+    MAX_JOB_AGE_DAYS,
+    NORTHEAST_STATES,
+    matches_target_scope,
+)
 from scraper.models.job import NormalizedJob, WorkMode
 from scraper.normalization.job_normalizer import (
     extract_external_apply_url,
@@ -41,7 +45,6 @@ JOB_PATH_PATTERNS = {
 }
 
 MIN_DESCRIPTION_LENGTH = 80
-MAX_JOB_AGE_DAYS = 45
 
 BLOCKED_PATH_SEGMENTS = {
     "login_page": {"login", "signin", "entrar"},
@@ -201,6 +204,8 @@ def validate_job(
             reasons.append("unsupported_language")
         elif _is_outside_target_scope(job):
             reasons.append("outside_target_scope")
+        elif job.source == "adzuna" and job.state not in NORTHEAST_STATES:
+            reasons.append("outside_northeast")
 
     # Filtro de validade por data de publicação
     if job.published_at:
@@ -227,12 +232,14 @@ def validate_job(
         reasons.extend(_check_page_type(job.source, parts.path))
 
     # Validação de rede (source_url + apply_url)
+    # Adzuna fica de fora: são milhares de links e poucas falhas bloqueiam o domínio.
+    check_links = job.source != "adzuna"
     if not reasons and url:
         is_github_issue = parts.hostname == "github.com" and "/issues/" in parts.path
         if is_github_issue:
             if not is_github_issue_job_posting(url):
                 reasons.append("github_issue_not_valid_job")
-        else:
+        elif check_links:
             check_options = {}
             if blocked_hashes is not None:
                 check_options["blocked_hashes"] = blocked_hashes
@@ -299,7 +306,7 @@ def validate_job(
                 reasons.append("invalid_apply_url")
             elif is_github_url(target_apply_url):
                 reasons.append("apply_url_points_to_github")
-            elif not reasons and target_apply_url != url:
+            elif check_links and not reasons and target_apply_url != url:
                 apply_alive, apply_error = check_url_alive(
                     target_apply_url,
                     require_job_posting=False,

@@ -1,5 +1,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pymysql
@@ -18,7 +19,8 @@ from scraper.fetching.http_client import (
     check_url_alive,
     hash_url,
 )
-from scraper.deduplication.deduplicator import content_hash
+from scraper.deduplication.deduplicator import content_hash, content_key
+from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS
 from scraper.models.job import NormalizedJob
 from scraper.normalization.job_normalizer import (
     extract_external_apply_url,
@@ -418,6 +420,30 @@ def mark_quarantine_job_analyzed(job_id: int) -> None:
         connection.close()
 
 
+def _drop_repeated(cursor, jobs: list[NormalizedJob]) -> list[NormalizedJob]:
+    """Tira vagas com o mesmo título + empresa + cidade, no lote ou já no banco.
+
+    Uma vaga idêntica à gravada (mesmo content_hash) passa, para ser atualizada.
+    """
+    cursor.execute("SELECT title, company, city, state, content_hash FROM jobs")
+    stored: dict[tuple, set] = {}
+    for title, company, city, state, stored_hash in cursor.fetchall():
+        row = SimpleNamespace(title=title, company=company, city=city, state=state)
+        stored.setdefault(content_key(row), set()).add(stored_hash)
+
+    kept, seen = [], set()
+    for job in jobs:
+        key = content_key(job)
+        if key is not None:
+            if key in seen:
+                continue
+            if key in stored and (job.content_hash or content_hash(job)) not in stored[key]:
+                continue
+            seen.add(key)
+        kept.append(job)
+    return kept
+
+
 def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
     if not jobs:
         print("Nenhuma vaga válida para inserir no MySQL.")
@@ -429,15 +455,33 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
         connection = get_db_connection()
         with connection.cursor() as cursor:
             _ensure_schema(cursor)
+            jobs = _drop_repeated(cursor, jobs)
+            if not jobs:
+                print("Nenhuma vaga nova para inserir no MySQL.")
+                connection.close()
+                return
 
-            sql = """
+            # A coluna category vem de uma migration manual, não do _ensure_schema
+            cursor.execute("SHOW COLUMNS FROM jobs LIKE 'category'")
+            has_category = cursor.fetchone() is not None
+            if not has_category:
+                print(
+                    "⚠️ Coluna 'category' ausente: área não gravada no MySQL "
+                    "(ver migrations/001_add_jobs_category.sql)."
+                )
+            category_column = ", category" if has_category else ""
+            category_value = ", %s" if has_category else ""
+            category_update = "category = VALUES(category)," if has_category else ""
+
+            sql = f"""
                 INSERT INTO jobs (
                     source, source_url, apply_url, external_id, title, company,
                     description, work_mode, seniority, employment_type,
-                    city, state, published_at, fetched_at, content_hash
+                    city, state, published_at, fetched_at, content_hash{category_column}
                 ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s{category_value}
                 ) ON DUPLICATE KEY UPDATE
+                    {category_update}
                     apply_url = VALUES(apply_url),
                     title = VALUES(title),
                     company = VALUES(company),
@@ -468,6 +512,7 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
                     job.fetched_at,
                     job.content_hash or content_hash(job),
                 )
+                + ((job.category,) if has_category else ())
                 for job in jobs
             ]
 
@@ -509,6 +554,10 @@ def persist_jobs_to_mysql(jobs: list[NormalizedJob]) -> None:
 def _check_stored_row(row: tuple) -> tuple[int, str, str, str | None]:
     """Retorna (id, título, motivo, apply_url inferida) para uma linha salva."""
     job_id, title, source, source_url, apply_url, description = row
+    # Adzuna sai somente por idade (cleanup_dead_jobs): abrir os links levaria a
+    # bloqueios e limites, que não provam que a vaga acabou.
+    if source == "adzuna":
+        return job_id, title, "", None
     parts = urlsplit(source_url or "")
     is_github_issue = parts.hostname == "github.com" and "/issues/" in parts.path
 
@@ -622,6 +671,14 @@ def cleanup_dead_jobs(max_workers: int = 10) -> None:
                 print(f"✅ Limpeza concluída: {len(dead_ids)} vagas mortas removidas.")
             else:
                 print("✅ Limpeza concluída: nenhuma vaga expirada encontrada no banco.")
+
+            cursor.execute(
+                "DELETE FROM jobs WHERE source = 'adzuna' AND "
+                "COALESCE(published_at, fetched_at) < "
+                "DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s DAY)",
+                (MAX_JOB_AGE_DAYS,),
+            )
+            print(f"🗑️ Vagas da Adzuna com mais de {MAX_JOB_AGE_DAYS} dias: {cursor.rowcount} removidas.")
 
         connection.close()
     except Exception as err:

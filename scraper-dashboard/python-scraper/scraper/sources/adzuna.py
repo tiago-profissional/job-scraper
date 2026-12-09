@@ -1,23 +1,22 @@
+import time
+from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from scraper.deduplication.deduplicator import content_key
 from scraper.fetching.adzuna_client import search_jobs
+from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS, NORTHEAST_STATES
 from scraper.models.job import RawJob
+from scraper.normalization.job_normalizer import normalize_job
 from scraper.sources.base import JobSourceAdapter
+from scraper.validation.job_validator import validate_job
 
-
-NORDESTE_STATES = (
-    "Alagoas",
-    "Bahia",
-    "Ceará",
-    "Maranhão",
-    "Paraíba",
-    "Pernambuco",
-    "Piauí",
-    "Rio Grande do Norte",
-    "Sergipe",
-)
 RESULTS_PER_PAGE = 50
+MAX_JOBS = 5000
+MAX_CALLS = 150
+PAUSE_SECONDS = 3
+MAX_PAGE_ATTEMPTS = 3  # depois disso o estado é abandonado nesta execução
+REFUSAL_STATUS_CODES = {401, 403, 429}  # limite de uso ou acesso negado
 
 # A Adzuna devolve alguns estados sem acento.
 ACCENTED_STATES = {
@@ -27,14 +26,36 @@ ACCENTED_STATES = {
     "Piaui": "Piauí",
 }
 
-
-def _content_key(item: dict) -> tuple[str, str, str]:
-    values = (
-        item.get("title"),
-        (item.get("company") or {}).get("display_name"),
-        (item.get("location") or {}).get("display_name"),
-    )
-    return tuple(" ".join((value or "").split()).casefold() for value in values)
+# category.tag da Adzuna -> área exibida no portal. O que faltar vira "Outros".
+AREAS = {
+    "accounting-finance-jobs": "Finanças",
+    "admin-jobs": "Administrativo",
+    "charity-voluntary-jobs": "Social",
+    "consultancy-jobs": "Consultoria",
+    "creative-design-jobs": "Design",
+    "customer-services-jobs": "Atendimento",
+    "domestic-help-cleaning-jobs": "Limpeza",
+    "energy-oil-gas-jobs": "Energia",
+    "engineering-jobs": "Engenharia",
+    "graduate-jobs": "Estágio",
+    "healthcare-nursing-jobs": "Saúde",
+    "hospitality-catering-jobs": "Hotelaria",
+    "hr-jobs": "RH",
+    "it-jobs": "Tecnologia",
+    "legal-jobs": "Jurídico",
+    "logistics-warehouse-jobs": "Logística",
+    "maintenance-jobs": "Manutenção",
+    "manufacturing-jobs": "Indústria",
+    "pr-advertising-marketing-jobs": "Marketing",
+    "property-jobs": "Imobiliário",
+    "retail-jobs": "Varejo",
+    "sales-jobs": "Vendas",
+    "scientific-qa-jobs": "Qualidade",
+    "social-work-jobs": "Social",
+    "teaching-jobs": "Educação",
+    "trade-construction-jobs": "Construção",
+    "travel-jobs": "Turismo",
+}
 
 
 def _clean_link(url: str) -> str:
@@ -51,40 +72,81 @@ def _clean_link(url: str) -> str:
 class AdzunaAdapter(JobSourceAdapter):
     source_slug = "adzuna"
 
-    def discover(self, max_pages: int = 1) -> list[dict]:
-        """Busca até max_pages páginas de 50 vagas em cada estado do Nordeste."""
-        all_items: list[dict] = []
-        seen_ids: set[str] = set()
-        seen_content: set[tuple[str, str, str]] = set()
+    def discover(self, max_jobs: int = MAX_JOBS, max_calls: int = MAX_CALLS) -> list[dict]:
+        """Vagas de todas as áreas no Nordeste, alternando os estados a cada página.
 
-        for state in NORDESTE_STATES:
-            for page in range(1, max_pages + 1):
+        Só entram vagas únicas que passam na validação, para o teto contar
+        vagas publicáveis.
+        """
+        items: list[dict] = []
+        seen_links: set[str] = set()
+        seen_content: set[tuple] = set()
+        next_page = {state: 1 for state in NORTHEAST_STATES}
+        failures: Counter = Counter()
+        calls = 0
+        refused = False
+
+        while next_page and not refused and len(items) < max_jobs and calls < max_calls:
+            for state in list(next_page):
+                if len(items) >= max_jobs or calls >= max_calls:
+                    break
+                if calls:
+                    time.sleep(PAUSE_SECONDS)
+                calls += 1
+                page = next_page[state]
+
                 try:
                     response = search_jobs(
+                        what="",
                         where=state,
                         page=page,
                         results_per_page=RESULTS_PER_PAGE,
+                        max_days_old=MAX_JOB_AGE_DAYS,
+                        max_retries=1,  # cada tentativa conta como uma chamada
                     )
+                    results = response["results"]
                 except Exception as err:
                     # Só o tipo: a mensagem do httpx inclui a URL com as chaves.
                     print(f"Error fetching {state} page {page}: {type(err).__name__}")
-                    break
+                    status = getattr(getattr(err, "response", None), "status_code", None)
+                    if status in REFUSAL_STATUS_CODES:
+                        print("Adzuna recusou a busca; mantendo as vagas já recebidas.")
+                        refused = True
+                        break
+                    failures[state] += 1
+                    if failures[state] >= MAX_PAGE_ATTEMPTS:
+                        del next_page[state]
+                    continue
 
-                results = response.get("results", [])
+                failures[state] = 0
                 for item in results:
-                    ext_id = self.source_external_id(item)
-                    content = _content_key(item)
-                    if ext_id in seen_ids or content in seen_content:
+                    if len(items) >= max_jobs:
+                        break
+                    job = self._publishable(item)
+                    if job is None:
                         continue
-                    if ext_id:
-                        seen_ids.add(ext_id)
-                    seen_content.add(content)
-                    all_items.append(item)
+                    link = urlsplit(str(job.source_url)).path
+                    key = content_key(job)
+                    if link in seen_links or key in seen_content:
+                        continue
+                    seen_links.add(link)
+                    seen_content.add(key)
+                    items.append(item)
 
                 if len(results) < RESULTS_PER_PAGE:
-                    break
+                    del next_page[state]
+                else:
+                    next_page[state] = page + 1
 
-        return all_items
+        print(f"Adzuna: {len(items)} vagas em {calls} chamadas.")
+        return items
+
+    def _publishable(self, item: dict):
+        try:
+            job = normalize_job(self.parse(item))
+        except ValueError:  # sem título ou sem link
+            return None
+        return None if validate_job(job) else job
 
     def fetch(self, item: dict) -> dict:
         # main.py grava este retorno no JSON bruto, então o link sai limpo daqui
@@ -109,6 +171,7 @@ class AdzunaAdapter(JobSourceAdapter):
             title=item.get("title", ""),
             company=(item.get("company") or {}).get("display_name", ""),
             description=item.get("description", ""),
+            category=AREAS.get((item.get("category") or {}).get("tag"), "Outros"),
             location=display_name,
             location_area=area,
             published_at=item.get("created"),
@@ -125,16 +188,12 @@ class AdzunaAdapter(JobSourceAdapter):
 
 
 if __name__ == "__main__":
-    from scraper.normalization.job_normalizer import normalize_job
-
     adapter = AdzunaAdapter()
     items = adapter.discover()
-    print(f"Jobs found: {len(items)}")
 
     for item in items:
-        raw = adapter.parse(adapter.fetch(item))
-        job = normalize_job(raw)
+        job = normalize_job(adapter.parse(adapter.fetch(item)))
         print(
             f"{job.title} | {job.company!r} | {job.city} / {job.state} | "
-            f"{job.published_at} | {job.seniority} | {job.work_mode} | {job.technologies}"
+            f"{job.category} | {job.published_at}"
         )

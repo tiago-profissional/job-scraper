@@ -52,6 +52,7 @@ def make_job(**changes) -> NormalizedJob:
         source_url="https://www.adzuna.com.br/details/5913094087",
         title="Desenvolvedor Python Júnior",
         company="Empresa X",
+        state="Ceará",
         description=(
             "Vaga para desenvolvedor Python com experiência em APIs REST e testes, "
             "com colaboração diária em equipe multidisciplinar."
@@ -61,6 +62,31 @@ def make_job(**changes) -> NormalizedJob:
     )
     base.update(changes)
     return NormalizedJob.model_construct(**base)
+
+
+def make_remote_job(**changes) -> NormalizedJob:
+    """A valid job from a source whose links are opened (Adzuna's are not)."""
+    return make_job(
+        source="remotive",
+        source_url="https://remotive.com/remote-jobs/backend/1",
+        location="Brasil",
+        work_mode="remote",
+        **changes,
+    )
+
+
+# Adzuna rules
+
+@pytest.mark.parametrize("state", [None, "São Paulo"])
+def test_adzuna_job_outside_northeast_is_rejected(state):
+    assert validate_job(make_job(state=state)) == ["outside_northeast"]
+
+
+def test_adzuna_links_are_never_opened(mock_all_network_requests):
+    job = make_job(apply_url="https://apply.example.com/backend")
+
+    assert validate_job(job, domain_failures={"www.adzuna.com.br": 99}) == []
+    mock_all_network_requests.assert_not_called()
 
 
 # Valid job
@@ -131,7 +157,7 @@ def test_github_apply_url_is_rejected():
 
 @patch("scraper.validation.job_validator.check_url_alive", return_value=(True, ""))
 def test_application_url_is_checked_without_job_posting_signals(mock_check_url):
-    job = make_job(apply_url="https://apply.example.com/backend")
+    job = make_remote_job(apply_url="https://apply.example.com/backend")
 
     assert validate_job(job) == []
     assert mock_check_url.call_args_list[1].args == (
@@ -204,7 +230,7 @@ def test_ambiguous_page_is_cleaned_and_enqueued_for_quarantine(
     mock_check_url,
 ):
     mock_check_url.return_value = (False, "soft_404_no_job_signals")
-    job = make_job(
+    job = make_remote_job(
         description=(
             "A sufficiently long job description to pass the initial validation "
             "rules while ensuring ambiguous content can be examined."

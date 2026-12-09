@@ -135,6 +135,9 @@ def merge_jobs(
         else:
             if seen_at is not None:
                 dup.last_seen_at = seen_at
+            # A área não entra no content_hash, então é preenchida à parte
+            if getattr(new_job, "category", None):
+                dup.category = new_job.category
 
             new_h = getattr(new_job, "content_hash", None) or content_hash(new_job)
             old_h = getattr(dup, "content_hash", None) or content_hash(dup)

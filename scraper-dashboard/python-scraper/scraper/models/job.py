@@ -40,6 +40,7 @@ class RawJob(BaseModel):
     seniority: str | None = None
     employment_type: str | None = None
     technologies: list[str] = Field(default_factory=list)
+    category: str | None = None       # área em português; hoje só a Adzuna informa
     published_at: str | None = None   # raw value, exactly as the source gave it
     fetched_at: str
 
