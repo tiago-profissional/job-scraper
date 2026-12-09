@@ -174,17 +174,28 @@ def test_discover_keeps_only_complete_recent_unique_northeast_jobs(monkeypatch):
         ({"tag": "healthcare-nursing-jobs"}, "Saúde"),
         ({"tag": "sales-jobs"}, "Vendas"),
         ({"tag": "admin-jobs"}, "Administrativo"),
-        ({"tag": "unknown"}, "Outros"),
-        ({"tag": "categoria-nova"}, "Outros"),
-        (None, "Outros"),
     ],
 )
 def test_area_comes_from_adzuna_category(category, area):
-    item = make_item("1") | {"category": category}
+    # o título diz outra coisa: a categoria da Adzuna tem prioridade
+    item = make_item("1", title="Motorista de Caminhão") | {"category": category}
 
     job = normalize_job(adzuna.AdzunaAdapter().parse(item))
 
     assert job.category == area
+
+
+@pytest.mark.parametrize(
+    "category",
+    [{"tag": "unknown"}, {"tag": "other-general-jobs"}, {"tag": "categoria-nova"}, {}, None],
+)
+def test_area_comes_from_title_when_adzuna_does_not_inform_it(category):
+    adapter = adzuna.AdzunaAdapter()
+    known = make_item("1", title="Motorista de Caminhão") | {"category": category}
+    unknown = make_item("2", title="Assistente de Operações") | {"category": category}
+
+    assert adapter.parse(known).category == "Logística"
+    assert adapter.parse(unknown).category == "Outros"
 
 
 @pytest.mark.parametrize(

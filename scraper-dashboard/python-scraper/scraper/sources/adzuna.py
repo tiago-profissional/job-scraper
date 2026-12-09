@@ -7,6 +7,7 @@ from scraper.deduplication.deduplicator import content_key
 from scraper.fetching.adzuna_client import search_jobs
 from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS, NORTHEAST_STATES
 from scraper.models.job import RawJob
+from scraper.normalization.area_from_title import area_from_title
 from scraper.normalization.job_normalizer import normalize_job
 from scraper.sources.base import JobSourceAdapter
 from scraper.validation.job_validator import validate_job
@@ -26,7 +27,8 @@ ACCENTED_STATES = {
     "Piaui": "Piauí",
 }
 
-# category.tag da Adzuna -> área exibida no portal. O que faltar vira "Outros".
+# category.tag da Adzuna -> área exibida no portal. Sem uma tag desta lista
+# ("unknown", por exemplo), a área é deduzida pelo título.
 AREAS = {
     "accounting-finance-jobs": "Finanças",
     "admin-jobs": "Administrativo",
@@ -171,7 +173,10 @@ class AdzunaAdapter(JobSourceAdapter):
             title=item.get("title", ""),
             company=(item.get("company") or {}).get("display_name", ""),
             description=item.get("description", ""),
-            category=AREAS.get((item.get("category") or {}).get("tag"), "Outros"),
+            category=(
+                AREAS.get((item.get("category") or {}).get("tag"))
+                or area_from_title(item.get("title"))
+            ),
             location=display_name,
             location_area=area,
             published_at=item.get("created"),
