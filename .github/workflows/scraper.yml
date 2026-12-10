@@ -3,11 +3,21 @@ name: Run Job Scraper on Push
 on:
   push:
     branches: [ main ]
+  schedule:
+    # Todo dia às 05:00 de Brasília (08:00 UTC), 77 minutos antes da verificação
+    # de vagas (verify-jobs.yml, 06:17). O GitHub pode atrasar o disparo agendado.
+    - cron: '0 8 * * *'
   workflow_dispatch:
+
+# Uma coleta por vez: um push durante a rodada agendada espera, em vez de rodar junto
+# e dobrar as chamadas às APIs.
+concurrency:
+  group: coleta-de-vagas
 
 jobs:
   run-scraper:
     runs-on: ubuntu-latest
+    timeout-minutes: 60  # termina bem antes da verificação das 06:17
 
     steps:
       - name: Checkout repository

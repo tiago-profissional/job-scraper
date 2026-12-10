@@ -10,11 +10,17 @@ Next.js. O scraper, o painel de controle e o backend do site já são Python
 ## Decisão
 A arquitetura atual em Python foi mantida. **NestJS e Next.js não foram
 adotados** para o scraper, para o painel nem para o backend. Nenhuma linguagem,
-framework ou serviço novo foi adicionado nas fases 0 a 5.
+framework ou serviço novo foi adicionado nas fases 0 a 5 (a alteração no portal
+usou só o Next.js, o TypeScript e o MySQL que ele já tinha).
 
-O portal em Next.js que já existia em `next-app/nextjs-app` (e a cópia em
-`scraper-dashboard/`) não foi alterado por estas fases; esta decisão trata de
-não ampliar essa stack, não de removê-la.
+O portal em Next.js que já existia em `next-app/nextjs-app` **foi alterado na
+Fase 5**, só para esconder vagas expiradas: a regra de vaga ativa (vista nos
+últimos 45 dias em UTC e URL http/https) está em `app/lib/job-active.ts` e vale
+na listagem, contagem, filtros, busca por ID, compartilhamento, recomendações e
+comparação com o currículo (ver ADR 0010). Isso foi feito dentro da stack que
+já existia: nenhuma tecnologia, framework ou serviço novo entrou no portal. A
+cópia em `scraper-dashboard/` não foi alterada. Esta decisão continua tratando
+de não ampliar essa stack, não de removê-la.
 
 ## Consequências
 - Um único conjunto de dependências Python (`requirements.txt`; Playwright fica
