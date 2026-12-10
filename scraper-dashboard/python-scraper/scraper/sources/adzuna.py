@@ -1,3 +1,4 @@
+import os
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -15,7 +16,8 @@ from scraper.validation.job_validator import validate_job
 
 RESULTS_PER_PAGE = 50
 MAX_JOBS = 5000
-MAX_CALLS = 150
+MAX_CALLS = 150  # teto e valor padrão de chamadas por rodada
+MAX_CALLS_ENV = "ADZUNA_MAX_CALLS"
 PAUSE_SECONDS = 3
 MAX_PAGE_ATTEMPTS = 6  # falhas 5xx da Adzuna já se resolveram na 4ª tentativa
 REFUSAL_STATUS_CODES = {401, 403, 429}  # limite de uso ou acesso negado
@@ -72,15 +74,27 @@ def _clean_link(url: str) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
+def configured_max_calls() -> int:
+    """Chamadas por rodada: `ADZUNA_MAX_CALLS`, entre uma volta pelos estados e 150.
+
+    O piso é o número de estados do Nordeste, para toda rodada passar por todos
+    eles (a busca alterna um estado por chamada). Valor ausente ou inválido usa 150.
+    """
+    raw = os.getenv(MAX_CALLS_ENV, "").strip()
+    value = int(raw) if raw.isdigit() else MAX_CALLS
+    return max(len(NORTHEAST_STATES), min(value, MAX_CALLS))
+
+
 class AdzunaAdapter(JobSourceAdapter):
     source_slug = "adzuna"
 
-    def discover(self, max_jobs: int = MAX_JOBS, max_calls: int = MAX_CALLS) -> list[dict]:
+    def discover(self, max_jobs: int = MAX_JOBS, max_calls: int | None = None) -> list[dict]:
         """Vagas de todas as áreas no Nordeste, alternando os estados a cada página.
 
         Só entram vagas únicas que passam na validação, para o teto contar
         vagas publicáveis.
         """
+        max_calls = configured_max_calls() if max_calls is None else max_calls
         items: list[dict] = []
         seen_links: set[str] = set()
         seen_content: set[tuple] = set()

@@ -40,6 +40,9 @@ jobs:
         env:
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          # 70 chamadas/rodada x 30 dias = 2.100, cabe nos 2.500/mês da Adzuna
+          # (o mínimo aceito é 9: uma página de cada estado do Nordeste)
+          ADZUNA_MAX_CALLS: '70'
           DB_HOST: ${{ secrets.DB_HOST }}
           DB_PORT: ${{ secrets.DB_PORT }}
           DB_USER: ${{ secrets.DB_USER }}

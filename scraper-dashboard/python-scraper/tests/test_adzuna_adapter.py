@@ -252,3 +252,49 @@ def test_discover_recovers_a_state_that_failed_a_few_times(monkeypatch):
 
     assert attempts == [1, 1, 1, 1]
     assert [item["id"] for item in items] == ["1"]
+
+
+# ---------- limite de chamadas configurável (ADZUNA_MAX_CALLS) ----------
+
+@pytest.mark.parametrize("value,expected", [
+    (None, 150), ("", 150), ("70", 70), ("150", 150), ("999", 150),
+    ("9", 9), ("8", 9), ("0", 9), ("abc", 150), ("-5", 150), ("7.5", 150),
+])
+def test_max_calls_comes_from_the_environment_within_safe_bounds(monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("ADZUNA_MAX_CALLS", raising=False)
+    else:
+        monkeypatch.setenv("ADZUNA_MAX_CALLS", value)
+
+    assert adzuna.configured_max_calls() == expected
+
+
+def test_70_calls_per_run_still_search_every_state_evenly(monkeypatch):
+    monkeypatch.setenv("ADZUNA_MAX_CALLS", "70")
+    calls = fake_api(monkeypatch, full_page)
+
+    items = adzuna.AdzunaAdapter().discover(max_jobs=100_000)
+
+    assert len(calls) == 70 and len(items) == 70 * 50
+    per_state = {state: sum(1 for call in calls if call["where"] == state) for state in STATES}
+    assert set(per_state) == set(STATES)  # nenhum estado ficou de fora
+    assert max(per_state.values()) - min(per_state.values()) <= 1  # e a divisão é igual
+    assert sum(per_state.values()) == 70
+
+
+def test_the_smallest_allowed_limit_is_one_pass_over_all_states(monkeypatch):
+    monkeypatch.setenv("ADZUNA_MAX_CALLS", "1")
+    calls = fake_api(monkeypatch, full_page)
+
+    adzuna.AdzunaAdapter().discover(max_jobs=100_000)
+
+    assert [call["where"] for call in calls] == STATES
+
+
+def test_an_explicit_argument_still_wins_over_the_environment(monkeypatch):
+    monkeypatch.setenv("ADZUNA_MAX_CALLS", "70")
+    calls = fake_api(monkeypatch, full_page)
+
+    adzuna.AdzunaAdapter().discover(max_jobs=100_000, max_calls=20)
+
+    assert len(calls) == 20
