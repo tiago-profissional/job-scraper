@@ -156,7 +156,28 @@ Testes: `tests/test_render_*.py` usam o Chromium local com páginas de fixture (
 rede) e o MySQL temporário do `conftest.py`. O teste contra o Ashby real fica
 desligado: `RUN_LIVE_RENDER=1 pytest tests/test_render_browser.py`.
 
-## Fase 2: descoberta e memória de erros
+## Fila, retry, deduplicação e score de qualidade (Fase 2)
+
+Migration manual `migrations/004_fase2_retry_qualidade.sql` (aplicar uma vez no
+banco real; sem ela tudo continua funcionando, só sem retry automático e sem a
+faixa de revisão por score).
+
+- **Retry automático**: falha transitória (rede, timeout, HTTP 408/429, 5xx, banco
+  fora) agenda nova execução em 5 min, depois 30 min, depois 2 h (no máximo 3).
+  Erro permanente (chave inválida, HTTP 4xx, dado inválido) não repete. Uma fonte
+  cuja rede falhou aparece como **falha**, não como "sucesso com 0 vagas"; o que
+  foi coletado antes da falha fica gravado. Rodar a fonte à mão substitui a
+  tentativa agendada.
+- **Deduplicação no MySQL**: ID externo, URL canônica, hash de conteúdo e
+  similaridade. Vaga alterada é **atualizada**, igual só renova `fetched_at`,
+  repetida é descartada. Ver `docs/adr/0006-deduplicacao-em-quatro-niveis.md`.
+- **Score de qualidade** (`scraper/quality.py`): 75 ou mais publica; 50 a 74 vai
+  para a quarentena com motivo `quality_review` (aprovar/rejeitar no painel);
+  abaixo de 50 rejeita.
+- `python -m scraper.sources.ats_discovery --limit 5` testa a descoberta sozinha,
+  sem gravar nada (usa as chaves reais, então gasta cota).
+
+## Descoberta e memória de erros (steps2, etapas 19 a 26)
 
 O adaptador `ats_discovery` alterna diariamente entre dorks públicos do Serper para InHire, Sólides, Lever, Ashby e Greenhouse. Ele filtra URLs já persistidas no cache ou na tabela `jobs`, valida os hosts permitidos e baixa a página com o mesmo User-Agent e circuit breaker do cliente HTTP.
 

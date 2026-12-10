@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 
+from scraper.errors import describe_error, is_transient
 from scraper.fetching.remotive_client import search_remotive_jobs
 from scraper.models.job import RawJob
 from scraper.sources.base import JobSourceAdapter
@@ -15,6 +16,8 @@ class RemotiveAdapter(JobSourceAdapter):
             return response.get("jobs", [])
         except Exception as err:
             print(f"Error fetching Remotive jobs: {err}")
+            if is_transient(err):
+                self.record_transient_error(f"remotive: {describe_error(err)}")
             return []
 
     def fetch(self, item: dict) -> dict:

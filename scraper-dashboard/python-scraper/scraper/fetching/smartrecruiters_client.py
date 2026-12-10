@@ -2,6 +2,8 @@ import time
 
 import httpx
 
+from scraper.errors import is_transient
+
 from scraper.fetching.http_client import get_json
 from scraper.fetching.job_scope import matches_target_scope
 
@@ -93,13 +95,15 @@ def search_smartrecruiters_jobs(
                     f"Error fetching SmartRecruiters posting '{posting_id}' "
                     f"for '{slug}': {err}"
                 )
+                if is_transient(err):
+                    raise  # o quadro inteiro será registrado como falha transitória
                 continue
             except httpx.RequestError as err:
                 print(
                     f"Error fetching SmartRecruiters posting '{posting_id}' "
                     f"for '{slug}': {err}"
                 )
-                continue
+                raise  # rede: não vira "quadro sem vagas"
 
             job_ad = details.get("jobAd") or item.get("jobAd")
             description = _section_text(job_ad)

@@ -15,7 +15,9 @@ GitHub Actions continuam rodando.
 | `scraper_runs` | migration 002 | Fila e histórico de execuções |
 | `render_requests` | migration 003 | Fila do worker de renderização (Playwright) |
 
-A migration 001 acrescenta `jobs.category`.
+A migration 001 acrescenta `jobs.category`. A migration 004 acrescenta colunas em
+`scraper_runs` (retry) e `quarantine_jobs` (score de qualidade); sem ela tudo continua
+funcionando, só sem retry automático e sem a faixa de revisão por score.
 
 ## jobs
 
@@ -33,7 +35,7 @@ A migration 001 acrescenta `jobs.category`.
 | city / state | VARCHAR(100) NULL | |
 | category | VARCHAR(50) NULL | migration 001 |
 | published_at | DATETIME NULL | data de publicação na fonte |
-| fetched_at | DATETIME | última vez que o scraper viu a vaga |
+| fetched_at | DATETIME | última vez que o scraper viu a vaga (renovada a cada coleta; o site esconde vagas com mais de 45 dias) |
 | content_hash | VARCHAR(64) UNIQUE NULL | título, empresa, descrição, cidade, estado |
 | created_at | DATETIME | |
 
@@ -46,6 +48,10 @@ e 30 d.
 ## quarantine_jobs
 `id`, `source`, `url`, `domain`, `quarantine_reason`, `clean_text` (trecho da
 página), `status` (`pending`, `analyzed`, `approved`, `rejected`), `created_at`.
+Migration 004: `quality_score` (SMALLINT) e `job_json` (LONGTEXT, a vaga já
+normalizada). Com `quarantine_reason = 'quality_review'` o item é uma vaga com
+score de 50 a 74 aguardando revisão; aprovar publica o `job_json`, sem baixar a
+página nem chamar o Gemini. O worker de assinaturas ignora esses itens.
 
 ## blocked_signatures
 `id`, `domain`, `pattern_type` (`text_phrase`, `url_path`), `pattern_value`,
@@ -59,6 +65,9 @@ página), `status` (`pending`, `analyzed`, `approved`, `rejected`), `created_at`
 `quarantine_jobs`), `status` (`queued`, `running`, `succeeded`, `failed`),
 `requested_at`, `started_at`, `finished_at`, `found`, `valid`, `invalid`,
 `saved`, `error`, `retry_of`.
+Migration 004: `retry_count` (0 = original, 1 a 3 = tentativa automática),
+`run_after` (a execução só começa depois desta hora, UTC) e `transient` (1 quando
+a falha foi de rede, timeout, 429, 5xx ou banco fora). Índice `(status, run_after)`.
 
 ## render_requests (migration 003)
 `id`, `url`, `url_hash`, `status` (`queued`, `running`, `done`, `blocked`,

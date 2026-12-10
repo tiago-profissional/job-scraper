@@ -3,6 +3,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from scraper.errors import describe_error, is_transient
 from scraper.fetching.job_scope import matches_target_scope
 from scraper.fetching.serpapi_client import search_google_jobs
 from scraper.models.job import RawJob
@@ -26,6 +27,8 @@ class SerpApiAdapter(JobSourceAdapter):
                 jobs = search_google_jobs(query).get("jobs", [])
             except (httpx.HTTPError, RuntimeError, ValueError) as err:
                 print(f"Error fetching SerpApi jobs for '{query}': {err}")
+                if is_transient(err):
+                    self.record_transient_error(f"serpapi '{query}': {describe_error(err)}")
                 continue
 
             for item in jobs:

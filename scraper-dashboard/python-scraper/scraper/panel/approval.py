@@ -10,6 +10,7 @@ from urllib.parse import urljoin
 import httpx
 import pymysql
 
+from scraper.errors import http_status_is_transient
 from scraper.enrichment.gemini_client import GeminiStructuredOutputError
 from scraper.enrichment.llm_extractor import RejectedJobPage, extract_job_from_html
 from scraper.fetching.http_client import DEFAULT_HEADERS
@@ -27,7 +28,7 @@ from scraper.storage.json_store import (
     persist_raw,
     utc_now,
 )
-from scraper.storage.mysql_store import persist_jobs_to_mysql
+from scraper.storage.mysql_store import persist_jobs_detailed, persist_jobs_to_mysql
 from scraper.validation.job_validator import validate_job
 
 MAX_REDIRECTS = 5
@@ -36,7 +37,15 @@ REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 
 class ApprovalError(RuntimeError):
-    """Motivo (já sem segredos) mostrado na tela; o item continua pendente."""
+    """Motivo (já sem segredos) mostrado na tela; o item continua pendente.
+
+    `transient=True` marca falha que pode passar sozinha (rede, 429, 5xx, banco
+    fora): só essas ganham tentativa automática.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
 
 
 def fetch_allowed_html(url: str, *, client: httpx.Client | None = None) -> str:
@@ -66,7 +75,10 @@ def fetch_allowed_html(url: str, *, client: httpx.Client | None = None) -> str:
                     current = target
                     continue
                 if response.status_code != 200:
-                    raise ApprovalError(f"A página respondeu HTTP {response.status_code}.")
+                    raise ApprovalError(
+                        f"A página respondeu HTTP {response.status_code}.",
+                        transient=http_status_is_transient(response.status_code),
+                    )
                 body = bytearray()
                 for chunk in response.iter_bytes():
                     body.extend(chunk)
@@ -91,6 +103,8 @@ def approve_quarantine_item(
     processed_path=PROCESSED_JOBS_PATH,
 ) -> dict[str, int]:
     """Publica o item ou levanta ApprovalError. Devolve as contagens da execução."""
+    if item.get("job_json"):
+        return approve_reviewed_job(item, processed_path=processed_path)
     url = item["url"]
     page = fetch_allowed_html(url, client=client)
     # Reserva: página que só existe com JavaScript (domínios de RENDER_DOMAINS)
@@ -133,3 +147,30 @@ def approve_quarantine_item(
 
     store.mark_quarantine_approved(item["id"])
     return {"found": 1, "valid": 1, "invalid": 0, "saved": saved}
+
+
+def approve_reviewed_job(item: dict, *, processed_path=PROCESSED_JOBS_PATH) -> dict[str, int]:
+    """Publica uma vaga guardada na revisão de qualidade (score de 50 a 74).
+
+    A vaga já foi coletada, normalizada e validada: nada é baixado nem enviado
+    ao Gemini. Uma pessoa decidiu publicar, então o score não barra de novo.
+    """
+    try:
+        job = NormalizedJob.model_validate_json(item["job_json"])
+    except ValueError as err:
+        raise ApprovalError(f"A vaga guardada na revisão está inválida: {redact(str(err))}") from err
+    try:
+        result = persist_jobs_detailed([job], raise_on_error=True)
+    except pymysql.MySQLError as err:
+        raise ApprovalError(f"Erro ao gravar no MySQL ({type(err).__name__}).") from err
+    if result.saved == 0 and result.unchanged == 0:
+        raise ApprovalError(
+            "Já existe uma vaga igual publicada; nada foi gravado."
+        )
+    now = utc_now()
+    try:
+        persist_jobs(processed_path, [job], NormalizedJob, seen_at=now)
+    except StorageError as err:
+        print(f"Storage error (json): {err}")
+    store.mark_quarantine_approved(item["id"])
+    return {"found": 1, "valid": 1, "invalid": 0, "saved": result.saved}

@@ -1,5 +1,7 @@
 import httpx
 
+from scraper.errors import http_status_is_transient
+
 from scraper.fetching.http_client import post_json
 from scraper.settings import get_api_key
 
@@ -9,7 +11,7 @@ MAX_RESULT_LIMIT = 10
 
 
 class SerperSearchError(RuntimeError):
-    pass
+    transient = False  # True: rede, 429 ou 5xx (vale tentar de novo)
 
 
 def search_serper(
@@ -35,11 +37,13 @@ def search_serper(
             timeout=10.0,
         )
     except httpx.HTTPStatusError as err:
-        raise SerperSearchError(
-            f"Serper returned HTTP {err.response.status_code}."
-        ) from None
+        error = SerperSearchError(f"Serper returned HTTP {err.response.status_code}.")
+        error.transient = http_status_is_transient(err.response.status_code)
+        raise error from None
     except httpx.RequestError:
-        raise SerperSearchError("Serper request failed due to a network error.") from None
+        error = SerperSearchError("Serper request failed due to a network error.")
+        error.transient = True
+        raise error from None
 
     organic = response.get("organic", [])
     if not isinstance(organic, list):

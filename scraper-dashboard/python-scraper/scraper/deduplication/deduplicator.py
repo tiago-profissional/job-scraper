@@ -1,6 +1,8 @@
 import hashlib
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
+from difflib import SequenceMatcher
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
@@ -150,3 +152,114 @@ def merge_jobs(
                 counts["updated"] += 1
 
     return counts
+
+# ---------- Índice de duplicidade em 4 níveis (usado na gravação no MySQL) ----------
+
+LEVEL_EXTERNAL_ID = "external_id"
+LEVEL_CANONICAL_URL = "canonical_url"
+LEVEL_CONTENT_HASH = "content_hash"
+LEVEL_SIMILARITY = "similarity"
+
+SIMILARITY_THRESHOLD = 0.92
+# Palavras que mudam a vaga: "Analista I" e "Analista II" não são a mesma vaga
+_DISTINCTIVE_WORDS = {
+    "jr", "junior", "pl", "pleno", "sr", "senior", "estagio", "estagiario", "trainee",
+    "aprendiz", "i", "ii", "iii", "iv", "v", "lead", "especialista", "coordenador",
+    "gerente", "diretor", "assistente", "auxiliar", "analista",
+}
+
+
+def _distinctive_marks(title_norm: str) -> frozenset[str]:
+    return frozenset(
+        token for token in title_norm.split() if token in _DISTINCTIVE_WORDS or token.isdigit()
+    )
+
+
+@dataclass
+class JobEntry:
+    """Uma vaga conhecida: do banco (`ref` = id) ou do lote que está sendo gravado."""
+
+    source: str
+    external_id: str | None
+    url_key: str | None
+    content_hash: str
+    title_norm: str
+    key: tuple | None
+    ref: object = None
+
+
+def entry_for(job, *, ref=None) -> JobEntry:
+    source_id = source_id_key(job)
+    return JobEntry(
+        source=(job.source or "").strip().lower(),
+        external_id=source_id[1] if source_id else None,
+        url_key=canonical_url_key(job),
+        content_hash=getattr(job, "content_hash", None) or content_hash(job),
+        title_norm=normalize_key_part(job.title),
+        key=content_key(job),
+        ref=ref,
+    )
+
+
+class JobIndex:
+    """Acha a vaga já conhecida que corresponde a uma nova, do nível mais forte ao mais fraco.
+
+    1. ID externo da fonte  2. URL canônica  3. content_hash  4. similaridade
+    (mesma empresa e local, título igual ou quase igual sem diferença de nível/senioridade).
+    """
+
+    def __init__(self):
+        self._by_id: dict[tuple[str, str], JobEntry] = {}
+        self._by_url: dict[str, JobEntry] = {}
+        self._by_hash: dict[str, JobEntry] = {}
+        self._by_place: dict[tuple, list[JobEntry]] = {}
+
+    @staticmethod
+    def _place(key: tuple) -> tuple:
+        return (key[0], key[2], key[3])  # empresa, cidade, estado
+
+    def add(self, entry: JobEntry) -> JobEntry:
+        if entry.external_id:
+            self._by_id.setdefault((entry.source, entry.external_id), entry)
+        if entry.url_key:
+            self._by_url.setdefault(entry.url_key, entry)
+        self._by_hash.setdefault(entry.content_hash, entry)
+        if entry.key:
+            self._by_place.setdefault(self._place(entry.key), []).append(entry)
+        return entry
+
+    def rehash(self, entry: JobEntry, new_hash: str) -> None:
+        if self._by_hash.get(entry.content_hash) is entry:
+            del self._by_hash[entry.content_hash]
+        entry.content_hash = new_hash
+        self._by_hash.setdefault(new_hash, entry)
+
+    def has_hash(self, value: str) -> bool:
+        return value in self._by_hash
+
+    def find(self, job) -> tuple[str, JobEntry] | None:
+        probe = entry_for(job)
+        if probe.external_id:
+            found = self._by_id.get((probe.source, probe.external_id))
+            if found:
+                return LEVEL_EXTERNAL_ID, found
+        if probe.url_key:
+            found = self._by_url.get(probe.url_key)
+            if found:
+                return LEVEL_CANONICAL_URL, found
+        found = self._by_hash.get(probe.content_hash)
+        if found:
+            return LEVEL_CONTENT_HASH, found
+        if probe.key:
+            marks = _distinctive_marks(probe.title_norm)
+            for candidate in self._by_place.get(self._place(probe.key), ()):
+                if candidate.key == probe.key:
+                    return LEVEL_SIMILARITY, candidate
+                if candidate.source == probe.source:
+                    continue  # na mesma fonte, só título idêntico conta (IDs diferentes = vagas diferentes)
+                if _distinctive_marks(candidate.title_norm) != marks:
+                    continue
+                ratio = SequenceMatcher(None, candidate.title_norm, probe.title_norm).ratio()
+                if ratio >= SIMILARITY_THRESHOLD:
+                    return LEVEL_SIMILARITY, candidate
+        return None

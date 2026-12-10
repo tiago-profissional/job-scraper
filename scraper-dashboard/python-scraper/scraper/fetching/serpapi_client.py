@@ -2,6 +2,8 @@ import os
 
 import httpx
 
+from scraper.errors import TransientSourceError, http_status_is_transient
+
 from scraper.fetching.http_client import get_json
 
 BASE_URL = "https://serpapi.com/search.json"
@@ -30,11 +32,15 @@ def search_google_jobs(
             max_retries=max_retries,
         )
     except httpx.HTTPStatusError as err:
-        raise RuntimeError(
+        raise (
+            TransientSourceError
+            if http_status_is_transient(err.response.status_code)
+            else RuntimeError
+        )(
             f"SerpApi returned HTTP {err.response.status_code}."
         ) from None
     except httpx.RequestError:
-        raise RuntimeError("SerpApi request failed due to a network error.") from None
+        raise TransientSourceError("SerpApi request failed due to a network error.") from None
 
     if "error" in response:
         raise RuntimeError("SerpApi returned an API error.")

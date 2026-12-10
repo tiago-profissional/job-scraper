@@ -146,7 +146,9 @@ def test_failed_approval_keeps_the_item_pending_and_never_marks_the_url_dead(
     assert cache_status(db) is None  # nada de "dead" no cache
     assert sql(db, "SELECT COUNT(*) FROM jobs")[0][0] == 0
     approval = client.get("/jobs/staging").json()[0]["approval"]
-    assert approval["state"] == "failed" and expected_error in approval["last_error"]
+    # Falha transitória (rede, timeout) já tem nova tentativa na fila; a permanente não
+    expected_state = "queued" if case in ("gemini_fails", "network_error") else "failed"
+    assert approval["state"] == expected_state and expected_error in approval["last_error"]
 
 
 def test_approval_works_even_if_the_cache_and_signatures_would_block_the_url(client, db, tmp_path):

@@ -1,19 +1,29 @@
 # ADR 0006: deduplicação em quatro níveis
 
-Status: Parcial
+Status: Implementado
 
 ## Decisão
-Uma vaga nova é comparada com as já gravadas, nesta ordem:
+Uma vaga nova é comparada com as já gravadas, nesta ordem
+(`deduplication.deduplicator.JobIndex`):
 1. **ID externo** (`source` + `external_id`);
 2. **URL canônica** (sem parâmetros de rastreio, sem barra final, em minúsculas);
 3. **hash de conteúdo** (título, empresa, descrição, cidade, estado);
-4. **similaridade** (mesma empresa e local, título muito parecido).
+4. **similaridade**: mesma empresa, cidade e estado, e título igual ou com
+   semelhança de 92 % ou mais. Títulos que diferem em nível ou senioridade
+   (`I`/`II`, júnior/pleno/sênior, números) nunca são considerados iguais.
 
-Ao achar a vaga: se o conteúdo mudou, ela é **atualizada**; se não mudou, só é
-marcada como vista de novo. Nunca vira linha nova.
+## O que acontece ao achar a vaga (`mysql_store.persist_jobs_to_mysql`)
+- Mesma fonte, níveis 1 e 2, conteúdo mudou: a linha é **atualizada** no lugar.
+- Mesma fonte, conteúdo igual: só `fetched_at` é renovado (a vaga não expira).
+- Outra fonte já publicou a vaga (níveis 1 a 4), ou o nível 4 acertou na mesma
+  fonte com outro ID e outra URL, ou repetida no lote: **descartada**.
+- Atualização que colidiria com o hash de outra vaga: descartada.
+- Nunca vira linha nova.
 
-## Estado atual
-- JSON (`deduplicator.merge_jobs`): níveis 1, 2 e 3 (e título+empresa+local).
-- MySQL: só o hash de conteúdo (índice único). Vaga alterada não é atualizada e
-  o mesmo ID externo com texto diferente duplica. Falta nível 4.
-- A completar na Fase 2.
+## Pontos de atenção
+- A checagem de disponibilidade do link não é refeita para vagas cujo link foi
+  conferido nas últimas 72 h (`get_recently_verified_url_hashes`); passado esse
+  prazo o link é conferido de novo, e uma vaga que morreu deixa de ter
+  `fetched_at` renovado e sai do site em 45 dias (além da verificação diária).
+- O ATS discovery não revê URLs já gravadas: essas vagas saem do site 45 dias
+  depois de descobertas, a menos que a verificação diária as tenha removido antes.

@@ -60,6 +60,7 @@ def temp_database():
             _apply_sql_file(cursor, "001_add_jobs_category.sql")
             _apply_sql_file(cursor, "002_fase3_painel.sql")
             _apply_sql_file(cursor, "003_fase4_render.sql")
+            _apply_sql_file(cursor, "004_fase2_retry_qualidade.sql")
         setup.close()
         yield name
     finally:

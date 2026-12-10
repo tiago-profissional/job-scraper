@@ -13,11 +13,26 @@ STAGING_STATUSES = ("pending", "analyzed")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
 WORKER_LOCK_PREFIX = "scraper_panel_worker"
 STALE_RUN_ERROR = "Interrompida: o worker anterior parou antes de terminar."
+SUPERSEDED_ERROR = "Substituída por uma ação manual."
 
 RUN_COLUMNS = (
     "id, kind, source, target_id, status, requested_at, started_at, finished_at, "
     "found, valid, invalid, saved, error, retry_of"
 )
+
+
+RETRY_COLUMNS = ("retry_count", "run_after", "transient")  # migration 004
+MAX_RETRIES = 3
+RETRY_DELAYS_MINUTES = (5, 30, 120)  # 5 min, 30 min e 2 h
+
+
+def retries_enabled() -> bool:
+    return mysql_store.has_column("scraper_runs", "run_after")
+
+
+def run_columns() -> list[str]:
+    columns = [name.strip() for name in RUN_COLUMNS.split(",")]
+    return columns + list(RETRY_COLUMNS) if retries_enabled() else columns
 
 
 class PanelError(Exception):
@@ -60,11 +75,13 @@ def _transaction():
             raise
 
 
-def _run_dict(row) -> dict:
-    keys = [name.strip() for name in RUN_COLUMNS.split(",")]
-    data = dict(zip(keys, row))
-    for key in ("requested_at", "started_at", "finished_at"):
-        data[key] = _iso(data[key])
+def _run_dict(row, columns: list[str] | None = None) -> dict:
+    data = dict(zip(columns or [name.strip() for name in RUN_COLUMNS.split(",")], row))
+    for key in ("requested_at", "started_at", "finished_at", "run_after"):
+        if key in data:
+            data[key] = _iso(data[key])
+    if "transient" in data:
+        data["transient"] = bool(data["transient"])
     return data
 
 
@@ -90,14 +107,15 @@ def list_sources() -> list[dict]:
             for slug, name, enabled in cursor.fetchall()
         }
         # Só há uma execução ativa por fonte, e ela é sempre a mais recente
+        columns = run_columns()
         cursor.execute(
-            f"SELECT {', '.join('r.' + c.strip() for c in RUN_COLUMNS.split(','))} "
+            f"SELECT {', '.join('r.' + c for c in columns)} "
             "FROM scraper_runs r JOIN ("
             "SELECT MAX(id) AS id FROM scraper_runs WHERE kind = 'source' GROUP BY source"
             ") latest ON r.id = latest.id"
         )
         for row in cursor.fetchall():
-            run = _run_dict(row)
+            run = _run_dict(row, columns)
             source = sources.get(run["source"])
             if source is None:
                 continue
@@ -140,6 +158,7 @@ def enqueue_source_run(slug: str, *, retry_of: int | None = None) -> int:
             raise NotFound("Fonte não encontrada.")
         if not row[0]:
             raise Conflict("A fonte está desligada.")
+        _supersede_scheduled_retry(cursor, "source", "source = %s", slug)
         cursor.execute(
             "SELECT COUNT(*) FROM scraper_runs WHERE kind = 'source' AND source = %s "
             "AND status IN ('queued', 'running')",
@@ -155,6 +174,18 @@ def enqueue_source_run(slug: str, *, retry_of: int | None = None) -> int:
         return cursor.lastrowid
 
 
+def _supersede_scheduled_retry(cursor, kind: str, where: str, value) -> None:
+    """Ação manual substitui a tentativa automática ainda agendada (run_after no futuro)."""
+    if not retries_enabled():
+        return
+    cursor.execute(
+        "UPDATE scraper_runs SET status = 'failed', finished_at = UTC_TIMESTAMP(), error = %s "
+        f"WHERE kind = %s AND {where} AND status = 'queued' "
+        "AND run_after IS NOT NULL AND run_after > UTC_TIMESTAMP()",
+        (SUPERSEDED_ERROR, kind, value),
+    )
+
+
 def _lock_staging_item(cursor, item_id: int) -> tuple:
     cursor.execute(
         "SELECT status, url FROM quarantine_jobs WHERE id = %s FOR UPDATE", (item_id,)
@@ -164,6 +195,7 @@ def _lock_staging_item(cursor, item_id: int) -> tuple:
         raise NotFound("Item da quarentena não encontrado.")
     if row[0] not in STAGING_STATUSES:
         raise Conflict(f"O item já foi resolvido ({row[0]}).")
+    _supersede_scheduled_retry(cursor, "approve", "target_id = %s", item_id)
     cursor.execute(
         "SELECT COUNT(*) FROM scraper_runs WHERE kind = 'approve' AND target_id = %s "
         "AND status IN ('queued', 'running')",
@@ -224,29 +256,32 @@ def list_runs(*, limit: int, offset: int, status: str | None, source: str | None
         clauses.append("source = %s")
         params.append(source)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    columns = run_columns()
     with _session() as (_, cursor):
         cursor.execute(
-            f"SELECT {RUN_COLUMNS} FROM scraper_runs {where} ORDER BY id DESC LIMIT %s OFFSET %s",
+            f"SELECT {', '.join(columns)} FROM scraper_runs {where} ORDER BY id DESC LIMIT %s OFFSET %s",
             (*params, limit, offset),
         )
-        return [_run_dict(row) for row in cursor.fetchall()]
+        return [_run_dict(row, columns) for row in cursor.fetchall()]
 
 
 def get_run(run_id: int) -> dict:
+    columns = run_columns()
     with _session() as (_, cursor):
-        cursor.execute(f"SELECT {RUN_COLUMNS} FROM scraper_runs WHERE id = %s", (run_id,))
+        cursor.execute(f"SELECT {', '.join(columns)} FROM scraper_runs WHERE id = %s", (run_id,))
         row = cursor.fetchone()
     if row is None:
         raise NotFound("Execução não encontrada.")
-    return _run_dict(row)
+    return _run_dict(row, columns)
 
 
 def list_staging(*, limit: int, offset: int) -> list[dict]:
+    score = "quality_score" if _quality_columns_enabled() else "NULL"
     with _session() as (_, cursor):
         cursor.execute(
-            """
+            f"""
             SELECT id, source, url, domain, quarantine_reason, LEFT(clean_text, 500),
-                   status, created_at
+                   status, created_at, {score}
             FROM quarantine_jobs
             WHERE status IN ('pending', 'analyzed')
             ORDER BY created_at, id
@@ -258,7 +293,7 @@ def list_staging(*, limit: int, offset: int) -> list[dict]:
             {
                 "id": row[0], "source": row[1], "url": row[2], "domain": row[3],
                 "reason": row[4], "preview": row[5] or "", "status": row[6],
-                "created_at": _iso(row[7], utc=False),
+                "created_at": _iso(row[7], utc=False), "quality_score": row[8],
                 "approval": {"state": "none", "run_id": None, "last_error": None,
                              "last_attempt_at": None},
             }
@@ -274,11 +309,16 @@ def list_staging(*, limit: int, offset: int) -> list[dict]:
             )
             by_id = {item["id"]: item for item in items}
             for run_id, target, status, error, finished, requested in cursor.fetchall():
+                previous = by_id[target]["approval"]
+                last_error = error if status == "failed" else None
+                if status in ("queued", "running") and previous["state"] == "failed":
+                    last_error = previous["last_error"]  # tentativa automática em andamento
                 by_id[target]["approval"] = {
                     "state": "none" if status == "succeeded" else status,
                     "run_id": run_id,
-                    "last_error": error if status == "failed" else None,
-                    "last_attempt_at": _iso(finished or requested),
+                    "last_error": last_error,
+                    "last_attempt_at": _iso(finished or requested)
+                    if status not in ("queued", "running") else previous["last_attempt_at"],
                 }
         return items
 
@@ -366,8 +406,11 @@ def recover_stale_runs() -> int:
 
 
 def claim_next_run() -> dict | None:
+    columns = run_columns()
+    # Tentativas automáticas só começam quando chega a hora (run_after)
+    due = " AND (run_after IS NULL OR run_after <= UTC_TIMESTAMP())" if "run_after" in columns else ""
     with _session() as (_, cursor):
-        cursor.execute("SELECT id FROM scraper_runs WHERE status = 'queued' ORDER BY id LIMIT 1")
+        cursor.execute(f"SELECT id FROM scraper_runs WHERE status = 'queued'{due} ORDER BY id LIMIT 1")
         row = cursor.fetchone()
         if row is None:
             return None
@@ -378,30 +421,102 @@ def claim_next_run() -> dict | None:
         )
         if cursor.rowcount != 1:
             return None
-        cursor.execute(f"SELECT {RUN_COLUMNS} FROM scraper_runs WHERE id = %s", (row[0],))
-        return _run_dict(cursor.fetchone())
+        cursor.execute(f"SELECT {', '.join(columns)} FROM scraper_runs WHERE id = %s", (row[0],))
+        return _run_dict(cursor.fetchone(), columns)
 
 
 def finish_run(run_id: int, *, error: str | None = None, found: int = 0, valid: int = 0,
-               invalid: int = 0, saved: int = 0) -> None:
+               invalid: int = 0, saved: int = 0, transient: bool = False) -> None:
+    transient_set = ", transient = %s" if retries_enabled() else ""
+    values = [("failed" if error else "succeeded"), found, valid, invalid, saved, error]
+    if transient_set:
+        values.append(int(bool(error) and transient))
     with _session() as (_, cursor):
         cursor.execute(
             "UPDATE scraper_runs SET status = %s, finished_at = UTC_TIMESTAMP(), "
-            "found = %s, valid = %s, invalid = %s, saved = %s, error = %s WHERE id = %s",
-            ("failed" if error else "succeeded", found, valid, invalid, saved, error, run_id),
+            f"found = %s, valid = %s, invalid = %s, saved = %s, error = %s{transient_set} WHERE id = %s",
+            (*values, run_id),
         )
 
 
-def get_quarantine_item(item_id: int) -> dict | None:
+def append_run_error(run_id: int, note: str) -> None:
     with _session() as (_, cursor):
         cursor.execute(
-            "SELECT id, source, url, domain, status FROM quarantine_jobs WHERE id = %s",
+            "UPDATE scraper_runs SET error = LEFT(CONCAT(COALESCE(error, ''), %s), 1000) WHERE id = %s",
+            (note, run_id),
+        )
+
+
+def schedule_retry(run: dict) -> dict | None:
+    """Agenda a próxima tentativa automática (5 min, 30 min e 2 h; no máximo 3).
+
+    Devolve {run_id, attempt, minutes, run_after} ou None quando não há o que
+    agendar: sem migration 004, limite atingido, fonte desligada, item já
+    resolvido ou outra execução do mesmo alvo já na fila.
+    """
+    if not retries_enabled():
+        return None
+    attempt = int(run.get("retry_count") or 0)
+    if attempt >= MAX_RETRIES:
+        return None
+    minutes = RETRY_DELAYS_MINUTES[attempt]
+    with _transaction() as cursor:
+        if run["kind"] == "source":
+            cursor.execute("SELECT enabled FROM scraper_sources WHERE slug = %s FOR UPDATE", (run["source"],))
+            row = cursor.fetchone()
+            if row is None or not row[0]:
+                return None
+            cursor.execute(
+                "SELECT COUNT(*) FROM scraper_runs WHERE kind = 'source' AND source = %s "
+                "AND status IN ('queued', 'running') AND id <> %s",
+                (run["source"], run["id"]),
+            )
+        else:
+            cursor.execute(
+                "SELECT status FROM quarantine_jobs WHERE id = %s FOR UPDATE", (run["target_id"],)
+            )
+            row = cursor.fetchone()
+            if row is None or row[0] not in STAGING_STATUSES:
+                return None
+            cursor.execute(
+                "SELECT COUNT(*) FROM scraper_runs WHERE kind = 'approve' AND target_id = %s "
+                "AND status IN ('queued', 'running') AND id <> %s",
+                (run["target_id"], run["id"]),
+            )
+        if cursor.fetchone()[0]:
+            return None  # outra execução do mesmo alvo já cobre esta
+        cursor.execute(
+            "INSERT INTO scraper_runs (kind, source, target_id, status, requested_at, retry_of, "
+            "retry_count, run_after) VALUES (%s, %s, %s, 'queued', UTC_TIMESTAMP(), %s, %s, "
+            "DATE_ADD(UTC_TIMESTAMP(), INTERVAL %s MINUTE))",
+            (run["kind"], run["source"], run["target_id"], run["id"], attempt + 1, minutes),
+        )
+        new_id = cursor.lastrowid
+        cursor.execute("SELECT run_after FROM scraper_runs WHERE id = %s", (new_id,))
+        run_after = cursor.fetchone()[0]
+    return {"run_id": new_id, "attempt": attempt + 1, "minutes": minutes, "run_after": _iso(run_after)}
+
+
+def _quality_columns_enabled() -> bool:
+    return mysql_store.has_column("quarantine_jobs", "job_json")
+
+
+def get_quarantine_item(item_id: int) -> dict | None:
+    extra = ", quality_score, job_json" if _quality_columns_enabled() else ""
+    with _session() as (_, cursor):
+        cursor.execute(
+            f"SELECT id, source, url, domain, status, quarantine_reason{extra} "
+            "FROM quarantine_jobs WHERE id = %s",
             (item_id,),
         )
         row = cursor.fetchone()
     if row is None:
         return None
-    return {"id": row[0], "source": row[1], "url": row[2], "domain": row[3], "status": row[4]}
+    item = {"id": row[0], "source": row[1], "url": row[2], "domain": row[3],
+            "status": row[4], "reason": row[5], "quality_score": None, "job_json": None}
+    if extra:
+        item["quality_score"], item["job_json"] = row[6], row[7]
+    return item
 
 
 def mark_quarantine_approved(item_id: int) -> None:

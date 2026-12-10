@@ -15,7 +15,7 @@ from scraper.models.job import RawJob
 from scraper.sources.ats_discovery import AtsDiscoveryAdapter
 from scraper.sources.base import JobSourceAdapter
 
-DESCRIPTION = "Desenvolva APIs Python, revise código e colabore com o time de produto. " * 3
+DESCRIPTION = "Desenvolva APIs Python, revise código e colabore com o time de produto. " * 5
 
 
 class FakeAdapter(JobSourceAdapter):
@@ -40,6 +40,11 @@ class FakeAdapter(JobSourceAdapter):
             company=item["company"],
             description=item.get("description", DESCRIPTION),
             location="Fortaleza, CE",
+            apply_url=item.get("url") or item["link_vaga"],  # vaga completa: passa no score de qualidade
+            published_at="2025-12-01T00:00:00Z",
+            work_mode="hybrid",
+            seniority="junior",
+            employment_type="full_time",
             fetched_at=datetime.now(timezone.utc).isoformat(),
         )
 

@@ -15,6 +15,7 @@ class AshbyAdapter(JobSourceAdapter):
             self.source_slug,
             ASHBY_BOARD_SLUGS,
             search_ashby_jobs,
+            on_transient=self.record_transient_error,
         )
 
     def fetch(self, item: dict) -> dict:

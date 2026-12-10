@@ -1,4 +1,6 @@
 import os
+import time
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -14,7 +16,13 @@ except ImportError:
     pass
 
 from scraper.fetching.http_client import hash_url
-from scraper.deduplication.deduplicator import content_hash, content_key
+from scraper.deduplication.deduplicator import (
+    LEVEL_CONTENT_HASH,
+    LEVEL_SIMILARITY,
+    JobIndex,
+    content_hash,
+    entry_for,
+)
 from scraper.models.job import NormalizedJob
 
 REQUIRED_COLUMNS: dict[str, str] = {
@@ -63,6 +71,39 @@ def get_db_connection():
         autocommit=True,
         connect_timeout=10,
     )
+
+
+_COLUMN_FLAGS: dict[tuple[str, str, str], tuple[bool, float]] = {}
+_MISSING_RECHECK_SECONDS = 60.0
+
+
+def has_column(table: str, column: str) -> bool:
+    """A coluna existe no banco atual? (migrations manuais são opcionais)
+
+    Presença fica em cache; ausência é conferida de novo a cada minuto, para um
+    worker já rodando perceber uma migration aplicada depois.
+    """
+    key = (database_target()[2], table, column)
+    cached = _COLUMN_FLAGS.get(key)
+    if cached and (cached[0] or time.monotonic() - cached[1] < _MISSING_RECHECK_SECONDS):
+        return cached[0]
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM information_schema.columns "
+                "WHERE table_schema = DATABASE() AND table_name = %s AND column_name = %s",
+                (table, column),
+            )
+            present = cursor.fetchone()[0] > 0
+    finally:
+        connection.close()
+    _COLUMN_FLAGS[key] = (present, time.monotonic())
+    return present
+
+
+def clear_schema_cache() -> None:
+    _COLUMN_FLAGS.clear()
 
 
 def _normalize_external_id(value: str | None) -> str | None:
@@ -164,17 +205,40 @@ def _ensure_schema(cursor) -> None:
     """)
 
 
-def get_blocked_url_hashes() -> set[str]:
+def get_blocked_url_hashes(*, include_processed: bool = True) -> set[str]:
+    """Hashes de URLs a pular. `include_processed=False` deixa de fora as já publicadas.
+
+    A coleta usa False: uma vaga publicada precisa voltar ao pipeline para ser
+    atualizada ou ter o fetched_at renovado; só a checagem de link é poupada
+    (ver get_recently_verified_url_hashes).
+    """
+    statuses = "'processed', 'dead'" if include_processed else "'dead'"
     connection = get_db_connection()
     try:
         with connection.cursor() as cursor:
             _ensure_schema(cursor)
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT url_hash
                 FROM scraper_url_cache
-                WHERE status IN ('processed', 'dead')
+                WHERE status IN ({statuses})
                    OR (status = 'quarantine' AND retry_after > UTC_TIMESTAMP())
             """)
+            return {row[0] for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def get_recently_verified_url_hashes(max_age_hours: int = 72) -> set[str]:
+    """URLs de vagas publicadas cujo link foi checado há pouco (não precisa checar de novo)."""
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                "SELECT url_hash FROM scraper_url_cache WHERE status = 'processed' "
+                "AND updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s HOUR)",
+                (max_age_hours,),
+            )
             return {row[0] for row in cursor.fetchall()}
     finally:
         connection.close()
@@ -298,6 +362,39 @@ def enqueue_quarantine(
         connection.close()
 
 
+QUALITY_REVIEW_REASON = "quality_review"
+
+
+def enqueue_quality_review(job: NormalizedJob, score: int, summary: str = "") -> bool:
+    """Guarda a vaga (score de 50 a 74) para revisão. False se a migration 004 faltar."""
+    if not (has_column("quarantine_jobs", "job_json") and has_column("quarantine_jobs", "quality_score")):
+        return False
+    url = str(job.source_url)
+    preview = f"{summary}\n\n{job.title} - {job.company or ''}\n{job.description or ''}"[:3000]
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            _ensure_schema(cursor)
+            cursor.execute(
+                """
+                INSERT INTO quarantine_jobs (
+                    source, url, domain, quarantine_reason, clean_text, status,
+                    quality_score, job_json
+                )
+                SELECT %s, %s, %s, %s, %s, 'pending', %s, %s
+                FROM DUAL
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM quarantine_jobs WHERE url = %s AND status = 'pending'
+                )
+                """,
+                (job.source, url, urlsplit(url).hostname, QUALITY_REVIEW_REASON, preview,
+                 score, job.model_dump_json(), url),
+            )
+    finally:
+        connection.close()
+    return True
+
+
 def get_pending_quarantine_jobs(limit: int = 20) -> list[dict[str, object]]:
     if limit < 1:
         raise ValueError("limit must be at least 1.")
@@ -310,7 +407,7 @@ def get_pending_quarantine_jobs(limit: int = 20) -> list[dict[str, object]]:
                 """
                 SELECT id, source, url, domain, quarantine_reason, clean_text
                 FROM quarantine_jobs
-                WHERE status = 'pending'
+                WHERE status = 'pending' AND quarantine_reason <> 'quality_review'
                 ORDER BY created_at, id
                 LIMIT %s
                 """,
@@ -394,28 +491,73 @@ def mark_quarantine_job_analyzed(job_id: int) -> None:
         connection.close()
 
 
-def _drop_repeated(cursor, jobs: list[NormalizedJob]) -> list[NormalizedJob]:
-    """Tira vagas com o mesmo título + empresa + cidade, no lote ou já no banco.
+@dataclass
+class PersistResult:
+    inserted: int = 0
+    updated: int = 0     # vaga já existente cujo conteúdo mudou
+    unchanged: int = 0   # vaga já existente igual; só renova fetched_at
+    duplicates: int = 0  # repetida (outra fonte, mesmo lote ou mesmo conteúdo): não gravada
+    by_level: dict = field(default_factory=dict)
 
-    Uma vaga idêntica à gravada (mesmo content_hash) passa, para ser atualizada.
+    @property
+    def saved(self) -> int:
+        return self.inserted + self.updated
+
+
+def _plan_changes(cursor, jobs: list[NormalizedJob]):
+    """Decide, para cada vaga, entre inserir, atualizar, renovar ou descartar.
+
+    Níveis de deduplicação: ID externo da fonte, URL canônica, content_hash e
+    similaridade (ver deduplication.deduplicator.JobIndex).
     """
-    cursor.execute("SELECT title, company, city, state, content_hash FROM jobs")
-    stored: dict[tuple, set] = {}
-    for title, company, city, state, stored_hash in cursor.fetchall():
-        row = SimpleNamespace(title=title, company=company, city=city, state=state)
-        stored.setdefault(content_key(row), set()).add(stored_hash)
+    cursor.execute(
+        "SELECT id, source, source_url, external_id, title, company, city, state, content_hash "
+        "FROM jobs"
+    )
+    index = JobIndex()
+    for row in cursor.fetchall():
+        job_id, source, url, external_id, title, company, city, state, stored_hash = row
+        stored = SimpleNamespace(
+            source=source, source_url=url, external_id=external_id, title=title,
+            company=company, city=city, state=state, content_hash=stored_hash or None,
+        )
+        stored.content_hash = stored_hash or content_hash(stored)
+        index.add(entry_for(stored, ref=job_id))
 
-    kept, seen = [], set()
+    result = PersistResult()
+    inserts, updates, touches = [], [], []
+
+    def duplicate(level: str) -> None:
+        result.duplicates += 1
+        result.by_level[level] = result.by_level.get(level, 0) + 1
+
     for job in jobs:
-        key = content_key(job)
-        if key is not None:
-            if key in seen:
-                continue
-            if key in stored and (job.content_hash or content_hash(job)) not in stored[key]:
-                continue
-            seen.add(key)
-        kept.append(job)
-    return kept
+        hit = index.find(job)
+        if hit is None:
+            inserts.append(job)
+            index.add(entry_for(job))
+            continue
+        level, known = hit
+        if known.source != (job.source or "").strip().lower():
+            duplicate(level)  # outra fonte já publicou esta vaga
+            continue
+        if known.ref is None:
+            duplicate(level)  # repetida dentro do mesmo lote: vale a primeira
+            continue
+        if level == LEVEL_SIMILARITY:
+            duplicate(level)  # mesmo título/empresa/local com outro ID e outra URL: é repetida
+            continue
+        new_hash = job.content_hash or content_hash(job)
+        if new_hash == known.content_hash:
+            touches.append((known.ref, job))
+            result.unchanged += 1
+            continue
+        if index.has_hash(new_hash):
+            duplicate(LEVEL_CONTENT_HASH)  # o conteúdo novo já existe em outra vaga
+            continue
+        updates.append((known.ref, job, new_hash))
+        index.rehash(known, new_hash)
+    return inserts, updates, touches, result
 
 
 def get_disabled_source_slugs() -> set[str]:
@@ -433,119 +575,176 @@ def get_disabled_source_slugs() -> set[str]:
 
 
 def persist_jobs_to_mysql(
-    jobs: list[NormalizedJob], *, raise_on_error: bool = False
+    jobs: list[NormalizedJob], *, raise_on_error: bool = False,
+    unverified_urls: set[str] | frozenset[str] = frozenset(),
 ) -> int:
-    """Grava as vagas e devolve quantas foram gravadas.
+    """Grava as vagas e devolve quantas foram inseridas ou atualizadas.
 
-    Por padrão o erro só é impresso (o pipeline continua). O worker do painel
-    pede raise_on_error para registrar a falha na execução.
+    Vaga nova é inserida; vaga existente com conteúdo diferente é atualizada;
+    existente e igual só tem fetched_at renovado; repetida é descartada. Por
+    padrão o erro só é impresso (o pipeline continua). O worker do painel pede
+    raise_on_error para registrar a falha na execução.
+
+    `unverified_urls`: links que nesta rodada não passaram pela checagem de
+    disponibilidade (checados há pouco); o cache deles não é renovado, para a
+    próxima checagem acontecer no prazo.
     """
+    return persist_jobs_detailed(
+        jobs, raise_on_error=raise_on_error, unverified_urls=unverified_urls
+    ).saved
+
+
+def persist_jobs_detailed(
+    jobs: list[NormalizedJob], *, raise_on_error: bool = False,
+    unverified_urls: set[str] | frozenset[str] = frozenset(),
+) -> PersistResult:
+    result = PersistResult()
     if not jobs:
         print("Nenhuma vaga válida para inserir no MySQL.")
-        return 0
+        return result
 
     target_host = os.getenv("DB_HOST", "127.0.0.1")
     print(f"🔄 Tentando conectar ao MySQL ({target_host})...")
-    saved = 0
     try:
         connection = get_db_connection()
-        with connection.cursor() as cursor:
-            _ensure_schema(cursor)
-            jobs = _drop_repeated(cursor, jobs)
-            if not jobs:
-                print("Nenhuma vaga nova para inserir no MySQL.")
-                connection.close()
-                return 0
-
-            # A coluna category vem de uma migration manual, não do _ensure_schema
-            cursor.execute("SHOW COLUMNS FROM jobs LIKE 'category'")
-            has_category = cursor.fetchone() is not None
-            if not has_category:
+        try:
+            with connection.cursor() as cursor:
+                _ensure_schema(cursor)
+                inserts, updates, touches, result = _plan_changes(cursor, jobs)
+                category_enabled = _write_changes(cursor, inserts, updates, touches)
+                cached = [job for job in [*inserts, *(j for _, j, _ in updates),
+                                          *(j for _, j in touches)]
+                          if str(job.source_url) not in unverified_urls]
+                _refresh_url_cache(cursor, cached)
+                result.inserted = len(inserts)
+                result.updated = len(updates)
+            if not category_enabled:
                 print(
                     "⚠️ Coluna 'category' ausente: área não gravada no MySQL "
                     "(ver migrations/001_add_jobs_category.sql)."
                 )
-            category_column = ", category" if has_category else ""
-            category_value = ", %s" if has_category else ""
-            category_update = "category = VALUES(category)," if has_category else ""
-
-            sql = f"""
-                INSERT INTO jobs (
-                    source, source_url, apply_url, external_id, title, company,
-                    description, work_mode, seniority, employment_type,
-                    city, state, published_at, fetched_at, content_hash{category_column}
-                ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s{category_value}
-                ) ON DUPLICATE KEY UPDATE
-                    {category_update}
-                    apply_url = VALUES(apply_url),
-                    title = VALUES(title),
-                    company = VALUES(company),
-                    description = VALUES(description),
-                    work_mode = VALUES(work_mode),
-                    seniority = VALUES(seniority),
-                    employment_type = VALUES(employment_type),
-                    city = VALUES(city),
-                    state = VALUES(state),
-                    fetched_at = VALUES(fetched_at);
-            """
-
-            records = [
-                (
-                    job.source,
-                    str(job.source_url),
-                    job.apply_url,
-                    _normalize_external_id(job.external_id),
-                    job.title,
-                    job.company,
-                    job.description,
-                    job.work_mode.value if job.work_mode else None,
-                    job.seniority.value if job.seniority else None,
-                    job.employment_type.value if job.employment_type else None,
-                    job.city,
-                    job.state,
-                    job.published_at,
-                    job.fetched_at,
-                    job.content_hash or content_hash(job),
-                )
-                + ((job.category,) if has_category else ())
-                for job in jobs
-            ]
-
-            cursor.executemany(sql, records)
-            cache_records = []
-            for job in jobs:
-                source_url = str(job.source_url)
-                cache_records.append(
-                    (
-                        hash_url(source_url),
-                        source_url,
-                        urlsplit(source_url).hostname,
-                        "processed",
-                        200,
-                    )
-                )
-            cursor.executemany(
-                """
-                INSERT INTO scraper_url_cache (
-                    url_hash, url, domain, status, http_code, fail_count,
-                    retry_after, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, 0, NULL, UTC_TIMESTAMP())
-                ON DUPLICATE KEY UPDATE
-                    status = 'processed',
-                    http_code = VALUES(http_code),
-                    fail_count = 0,
-                    retry_after = NULL,
-                    updated_at = UTC_TIMESTAMP()
-                """,
-                cache_records,
+            print(
+                f"✅ MySQL: {result.inserted} novas, {result.updated} atualizadas, "
+                f"{result.unchanged} sem mudança, {result.duplicates} duplicadas descartadas."
             )
-            saved = len(records)
-            print(f"✅ {saved} vagas sincronizadas com sucesso no MySQL!")
-
-        connection.close()
+        finally:
+            connection.close()
     except Exception as err:
         print(f"❌ Erro ao conectar/salvar no MySQL: {err}")
         if raise_on_error:
             raise
-    return saved
+        return PersistResult()
+    return result
+
+
+def _job_values(job: NormalizedJob) -> tuple:
+    return (
+        job.apply_url,
+        job.title,
+        job.company,
+        job.description,
+        job.work_mode.value if job.work_mode else None,
+        job.seniority.value if job.seniority else None,
+        job.employment_type.value if job.employment_type else None,
+        job.city,
+        job.state,
+    )
+
+
+def _write_changes(cursor, inserts, updates, touches) -> bool:
+    # A coluna category vem de uma migration manual, não do _ensure_schema
+    cursor.execute("SHOW COLUMNS FROM jobs LIKE 'category'")
+    has_category = cursor.fetchone() is not None
+    category_column = ", category" if has_category else ""
+    category_value = ", %s" if has_category else ""
+    category_update = "category = VALUES(category)," if has_category else ""
+
+    if inserts:
+        cursor.executemany(
+            f"""
+            INSERT INTO jobs (
+                source, source_url, apply_url, external_id, title, company,
+                description, work_mode, seniority, employment_type,
+                city, state, published_at, fetched_at, content_hash{category_column}
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s{category_value}
+            ) ON DUPLICATE KEY UPDATE
+                {category_update}
+                apply_url = VALUES(apply_url),
+                title = VALUES(title),
+                company = VALUES(company),
+                description = VALUES(description),
+                work_mode = VALUES(work_mode),
+                seniority = VALUES(seniority),
+                employment_type = VALUES(employment_type),
+                city = VALUES(city),
+                state = VALUES(state),
+                fetched_at = VALUES(fetched_at)
+            """,
+            [
+                (
+                    job.source, str(job.source_url), job.apply_url,
+                    _normalize_external_id(job.external_id), job.title, job.company,
+                    job.description,
+                    job.work_mode.value if job.work_mode else None,
+                    job.seniority.value if job.seniority else None,
+                    job.employment_type.value if job.employment_type else None,
+                    job.city, job.state, job.published_at, job.fetched_at,
+                    job.content_hash or content_hash(job),
+                )
+                + ((job.category,) if has_category else ())
+                for job in inserts
+            ],
+        )
+
+    if updates:
+        category_set = ", category = COALESCE(%s, category)" if has_category else ""
+        cursor.executemany(
+            "UPDATE jobs SET source_url = %s, external_id = COALESCE(%s, external_id), "
+            "apply_url = %s, title = %s, company = %s, description = %s, work_mode = %s, "
+            "seniority = %s, employment_type = %s, city = %s, state = %s, "
+            f"fetched_at = %s, content_hash = %s{category_set} WHERE id = %s",
+            [
+                (
+                    str(job.source_url), _normalize_external_id(job.external_id),
+                    *_job_values(job), job.fetched_at, new_hash,
+                    *((job.category,) if has_category else ()), job_id,
+                )
+                for job_id, job, new_hash in updates
+            ],
+        )
+
+    if touches:
+        category_set = ", category = COALESCE(%s, category)" if has_category else ""
+        cursor.executemany(
+            f"UPDATE jobs SET fetched_at = %s{category_set} WHERE id = %s",
+            [
+                (job.fetched_at, *((job.category,) if has_category else ()), job_id)
+                for job_id, job in touches
+            ],
+        )
+    return has_category
+
+
+def _refresh_url_cache(cursor, jobs: list[NormalizedJob]) -> None:
+    if not jobs:
+        return
+    cursor.executemany(
+        """
+        INSERT INTO scraper_url_cache (
+            url_hash, url, domain, status, http_code, fail_count,
+            retry_after, updated_at
+        ) VALUES (%s, %s, %s, 'processed', 200, 0, NULL, UTC_TIMESTAMP())
+        ON DUPLICATE KEY UPDATE
+            status = 'processed',
+            http_code = VALUES(http_code),
+            fail_count = 0,
+            retry_after = NULL,
+            updated_at = UTC_TIMESTAMP()
+        """,
+        [
+            (hash_url(str(job.source_url)), str(job.source_url),
+             urlsplit(str(job.source_url)).hostname)
+            for job in jobs
+        ],
+    )

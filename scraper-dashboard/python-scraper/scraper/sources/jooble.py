@@ -4,6 +4,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from scraper.errors import describe_error, is_transient
 from scraper.fetching.job_scope import matches_target_scope
 from scraper.fetching.jooble_client import search_jooble_jobs
 from scraper.models.job import RawJob
@@ -33,6 +34,8 @@ class JoobleAdapter(JobSourceAdapter):
                     jobs = search_jooble_jobs(keyword, location).get("jobs", [])
                 except (httpx.HTTPError, RuntimeError, ValueError) as err:
                     print(f"Error fetching Jooble jobs for '{keyword}' in '{location}': {err}")
+                    if is_transient(err):
+                        self.record_transient_error(f"jooble '{keyword}' em '{location}': {describe_error(err)}")
                     continue
 
                 for item in jobs:

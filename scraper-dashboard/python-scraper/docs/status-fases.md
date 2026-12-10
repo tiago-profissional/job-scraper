@@ -26,21 +26,23 @@ Branches (cada uma parte da anterior): `feat/adzuna-nordeste` → `feat/fase3-pa
 | JSON bruto: fonte cujo id não é `id` (ex.: Arbeitnow, `slug`) acumulava cópias quando o payload mudava | ✅ corrigido (`persist_raw` usa o id do adaptador, depois a URL) |
 | Nova gravação depois de uma falha ao gravar no MySQL | ✅ |
 | Verificação diária das vagas (remove 404/410/encerrada, trava de 20 %) | ✅ |
-| Vaga alterada atualizada no MySQL; mesmo ID externo com texto diferente | ⚠️ tratado na Fase 2 (deduplicação) |
+| Vaga alterada atualizada no MySQL; mesmo ID externo com texto diferente | ✅ feito na Fase 2 (deduplicação) |
 
 ## Fase 2: fila, retry, deduplicação, quarentena e score
 | Item | Status |
 |---|---|
 | Fila de execuções (`scraper_runs`) e worker único | ✅ |
-| Retry automático 5 min / 30 min / 2 h, só erro transitório (migration 004) | ❌ |
-| Fontes que engolem erro de rede e aparecem como sucesso | ❌ (Remotive, Arbeitnow, LoopCV, TheirStack, Jooble, SerpApi, quadros de empresas, ATS discovery) |
-| Deduplicação: URL canônica, ID externo, hash | ⚠️ só no JSON; no MySQL a vaga alterada é descartada e o mesmo ID externo com texto diferente duplica |
-| Deduplicação: similaridade | ❌ |
+| Retry automático 5 min / 30 min / 2 h, só erro transitório (migration 004) | ✅ `tests/test_retry_queue.py` (limite de 3, permanente não repete, sem a migration funciona) |
+| Fontes que engoliam erro de rede e apareciam como sucesso | ✅ corrigido nas 14 fontes (`tests/test_transient_sources.py`, `tests/test_errors.py`) |
+| Deduplicação no MySQL: ID externo, URL canônica, hash e similaridade | ✅ `tests/test_dedup_levels.py` |
+| Vaga alterada atualizada; vaga igual só renova `fetched_at`; ID externo igual não duplica | ✅ |
+| Vaga já publicada deixou de ser recusada na rodada seguinte (cache `processed` bloqueava a revalidação) | ✅ corrigido; link conferido de novo a cada 72 h |
 | Quarentena (`quarantine_jobs`, assinaturas em shadow mode) | ✅ |
-| Score de qualidade (75+ publica, 50–74 revisão, <50 rejeita) | ❌ |
-| `steps2` etapas 19 a 25 (cache, assinaturas, Circuit Breaker, learner, extrator, descoberta, integração) | ✅ código e testes com mocks; `python -m scraper.sources.ats_discovery` não existe |
+| Score de qualidade (75+ publica, 50–74 revisão, <50 rejeita) e revisão no painel | ✅ `tests/test_quality.py`, `tests/test_quality_gate.py` |
+| `steps2` etapas 19 a 25 (cache, assinaturas, Circuit Breaker, learner, extrator, descoberta, integração) | ✅ código e testes com mocks; `python -m scraper.sources.ats_discovery` criado (usa chaves reais; não foi executado por mim) |
 | `steps2` etapa 25: GitHub Secrets `GEMINI_API_KEY` e `SERPER_API_KEY` | 👤 o workflow os usa; só você confirma que existem |
 | `steps2` etapa 26: calibração de 5 a 7 dias e `approved = 1` | 👤 |
+| Calibração dos pesos do score com o uso real | 👤 (ver ADR 0007) |
 
 ## Fase 3: controle em FastAPI e painel
 | Item | Status |
@@ -61,10 +63,13 @@ Branches (cada uma parte da anterior): `feat/adzuna-nordeste` → `feat/fase3-pa
 ## Fase 5: backend do site
 | Item | Status |
 |---|---|
-| Backend localizado (`next-app/backend`, FastAPI, repositório próprio) | ✅ |
-| Listagem, busca por ID, vagas ativas (45 dias, URL HTTP/HTTPS) | ❌ repositório só com TODOs |
-| Novas sem duplicar, alteradas atualizadas, expiradas fora da listagem | ❌ |
-| Teste de ponta a ponta (scraper → MySQL temporário → backend) | ❌ |
+| Backend localizado (`next-app/backend`, FastAPI, repositório próprio; branch `feat/fase5-backend-vagas`) | ✅ |
+| Listagem (filtros, busca, paginação), busca por ID, áreas; só vagas ativas (45 dias em UTC, URL HTTP/HTTPS), condição única | ✅ 31 testes no banco temporário |
+| Novas sem duplicar, alteradas atualizadas, expiradas fora da listagem | ✅ teste de ponta a ponta com o scraper real |
+| Teste de ponta a ponta (scraper → MySQL temporário → API do backend) | ✅ `tests/test_e2e_scraper_to_backend.py` (precisa de `SCRAPER_APP_DIR` e `SCRAPER_PYTHON`) |
+| Top 5 com embeddings (`matching_service`) usando esse repositório | ❌ fora do escopo pedido; só o repositório de vagas foi feito |
+| Currículo/`RESUME_TABLE` no repositório | ❌ fora do escopo pedido |
+| `google-genai` não está no `requirements.txt` do backend, mas `embedding_service` o importa | 👤 acrescentar ao requirements |
 
 ## Fora do alcance do código (👤)
 - Chave válida do Gemini no `.env` (a atual retorna 401).

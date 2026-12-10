@@ -3,6 +3,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from scraper.errors import describe_error, is_transient
 from scraper.fetching.job_scope import matches_target_scope
 from scraper.fetching.theirstack_client import search_theirstack_jobs
 from scraper.models.job import RawJob
@@ -17,6 +18,8 @@ class TheirStackAdapter(JobSourceAdapter):
             jobs = search_theirstack_jobs().get("jobs", [])
         except (httpx.HTTPError, RuntimeError, ValueError) as err:
             print(f"Error fetching TheirStack jobs: {err}")
+            if is_transient(err):
+                self.record_transient_error(f"theirstack: {describe_error(err)}")
             return []
         return [
             item

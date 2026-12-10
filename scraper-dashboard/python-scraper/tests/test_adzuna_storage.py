@@ -65,10 +65,15 @@ def test_saves_without_area_before_the_migration():
     assert sql.count("%s") == len(records[0]) == 15
 
 
+def stored_row(job_id, external_id, title="ENFERMEIRO", hash_value="hash-antigo"):
+    return (job_id, "adzuna", f"https://www.adzuna.com.br/details/{external_id}", external_id,
+            title, "Acme", "Recife", "Pernambuco", hash_value)
+
+
 def test_skips_repeated_job_in_the_batch_and_in_the_database():
-    stored = [("ENFERMEIRO", "Acme", "Recife", "Pernambuco", "hash-antigo")]
+    stored = [stored_row(10, "99")]  # mesmo título/empresa/cidade, outro ID, outra descrição
     jobs = [
-        make_job("1"),  # já está no banco com outra descrição
+        make_job("1"),
         make_job("2", title="Vendedor"),
         make_job("3", title="Vendedor", description="Descrição B"),
     ]
@@ -78,10 +83,20 @@ def test_skips_repeated_job_in_the_batch_and_in_the_database():
     assert [record[3] for record in records] == ["2"]
 
 
-def test_identical_stored_job_is_still_updated():
+def test_identical_stored_job_only_renews_fetched_at():
     job = make_job("1")
     job.content_hash = "mesmo-hash"
 
-    _, records = persist([job], rows=[("Enfermeiro", "Acme", "Recife", "Pernambuco", "mesmo-hash")])
+    sql, records = persist([job], rows=[stored_row(7, "1", title="Enfermeiro", hash_value="mesmo-hash")])
 
-    assert len(records) == 1
+    assert sql.startswith("UPDATE jobs SET fetched_at") and records[0][-1] == 7
+    assert "title" not in sql
+
+
+def test_changed_stored_job_is_updated_in_place():
+    job = make_job("1", description="Descrição nova")
+
+    sql, records = persist([job], rows=[stored_row(7, "1", title="Enfermeiro")])
+
+    assert sql.startswith("UPDATE jobs SET source_url") and "content_hash = %s" in sql
+    assert records[0][-1] == 7

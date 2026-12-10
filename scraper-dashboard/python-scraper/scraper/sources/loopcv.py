@@ -3,6 +3,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from scraper.errors import describe_error, is_transient
 from scraper.fetching.job_scope import matches_target_scope
 from scraper.fetching.loopcv_client import search_loopcv_jobs
 from scraper.models.job import RawJob
@@ -17,6 +18,8 @@ class LoopCVAdapter(JobSourceAdapter):
             jobs = search_loopcv_jobs()
         except (httpx.HTTPError, RuntimeError, ValueError) as err:
             print(f"Error fetching LoopCV jobs: {err}")
+            if is_transient(err):
+                self.record_transient_error(f"loopcv: {describe_error(err)}")
             return []
         return [
             item

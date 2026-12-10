@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from scraper.errors import describe_error, is_transient
 from scraper.deduplication.deduplicator import content_key
 from scraper.fetching.adzuna_client import search_jobs
 from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS, NORTHEAST_STATES
@@ -113,10 +114,14 @@ class AdzunaAdapter(JobSourceAdapter):
                     status = getattr(getattr(err, "response", None), "status_code", None)
                     if status in REFUSAL_STATUS_CODES:
                         print("Adzuna recusou a busca; mantendo as vagas já recebidas.")
+                        if is_transient(err):  # 429: limite de uso, vale tentar mais tarde
+                            self.record_transient_error(f"adzuna {state}: {describe_error(err)}")
                         refused = True
                         break
                     failures[state] += 1
                     if failures[state] >= MAX_PAGE_ATTEMPTS:
+                        if is_transient(err):
+                            self.record_transient_error(f"adzuna {state}: {describe_error(err)}")
                         del next_page[state]
                     continue
 

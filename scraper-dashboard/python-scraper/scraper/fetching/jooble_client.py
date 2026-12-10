@@ -2,6 +2,8 @@ import os
 
 import httpx
 
+from scraper.errors import TransientSourceError, http_status_is_transient
+
 from scraper.fetching.http_client import post_json
 
 BASE_URL = "https://jooble.org/api"
@@ -23,11 +25,15 @@ def search_jooble_jobs(
             max_retries=max_retries,
         )
     except httpx.HTTPStatusError as err:
-        raise RuntimeError(
+        raise (
+            TransientSourceError
+            if http_status_is_transient(err.response.status_code)
+            else RuntimeError
+        )(
             f"Jooble API returned HTTP {err.response.status_code}."
         ) from None
     except httpx.RequestError:
-        raise RuntimeError("Jooble API request failed due to a network error.") from None
+        raise TransientSourceError("Jooble API request failed due to a network error.") from None
 
     jobs = response.get("jobs")
     if not isinstance(jobs, list):

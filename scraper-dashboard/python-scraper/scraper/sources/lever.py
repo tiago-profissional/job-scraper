@@ -16,6 +16,7 @@ class LeverAdapter(JobSourceAdapter):
             self.source_slug,
             ATS_COMPANIES[self.source_slug],
             search_lever_jobs,
+            on_transient=self.record_transient_error,
         )
 
     def fetch(self, item: dict) -> dict:

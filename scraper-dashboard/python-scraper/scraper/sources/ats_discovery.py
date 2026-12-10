@@ -4,6 +4,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 import pymysql
 
+from scraper.errors import describe_error, is_transient
 from scraper.enrichment.gemini_client import GeminiStructuredOutputError
 from scraper.enrichment.llm_extractor import extract_job_from_html
 from scraper.fetching.http_client import (
@@ -98,6 +99,8 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
                 setattr(self, attribute, lookup())
             except pymysql.MySQLError as err:
                 print(f"Warning: {label} unavailable for ATS discovery: {err}")
+                if is_transient(err):
+                    self.record_transient_error(f"ats_discovery {label}: {describe_error(err)}")
 
     def discover(self) -> list[dict]:
         missing_keys = [
@@ -118,6 +121,8 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
             results = search_serper(self.query_for_day(), num=10)
         except (SerperSearchError, ValueError) as err:
             print(f"Warning: ATS discovery search failed: {err}")
+            if is_transient(err):
+                self.record_transient_error(f"ats_discovery busca: {describe_error(err)}")
             return []
 
         self.metrics["urls_discovered"] += len(results)
@@ -166,10 +171,14 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
             status_code = err.response.status_code
             if status_code in {404, 410}:
                 self._mark_dead(url, status_code)
+            elif is_transient(err):
+                self.record_transient_error(f"ats_discovery página: {describe_error(err)}")
             raise AtsDiscoveryError(
                 f"Could not fetch discovery URL (HTTP {status_code})."
             ) from err
         except httpx.RequestError as err:
+            if is_transient(err):
+                self.record_transient_error(f"ats_discovery página: {describe_error(err)}")
             raise AtsDiscoveryError("Could not fetch discovery URL due to a network error.") from err
 
         if not self._is_supported_url(final_url):
@@ -185,6 +194,8 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
         try:
             job = extract_job_from_html(url, item.get("html", ""))
         except (GeminiStructuredOutputError, ValueError) as err:
+            if is_transient(err):  # Gemini: timeout, 429 ou 5xx
+                self.record_transient_error(f"ats_discovery IA: {describe_error(err.__cause__ or err)}")
             raise AtsDiscoveryError(f"AI extraction failed: {err}") from err
 
         self.metrics["extracted_via_ai"] += 1
@@ -203,3 +214,33 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
     def source_external_id(self, raw_job: dict) -> str | None:
         job_id = raw_job.get("external_id") or raw_job.get("id")
         return str(job_id) if job_id is not None else None
+
+
+def _run_isolated(limit: int) -> int:
+    """`python -m scraper.sources.ats_discovery [--limit N]`: testa o adaptador sozinho.
+
+    Usa as chaves reais (Serper e Gemini consomem cota), mas não grava nada: só
+    imprime as URLs descobertas e as vagas extraídas.
+    """
+    adapter = AtsDiscoveryAdapter()
+    items = adapter.discover()[:limit]
+    print(f"{len(items)} URL(s) para analisar (limite {limit}).")
+    for item in items:
+        try:
+            job = adapter.parse(adapter.fetch(item))
+        except Exception as err:  # uma página ruim não interrompe o teste
+            print(f"- {item.get('url')}: ignorada ({describe_error(err)})")
+            continue
+        print(f"- {job.title} | {job.company} | {job.source_url}")
+    print(f"Métricas: {adapter.metrics}")
+    if adapter.transient_errors:
+        print(f"Falhas transitórias: {adapter.transient_errors}")
+    return 0
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Testa o ATS discovery sem gravar nada.")
+    parser.add_argument("--limit", type=int, default=5)
+    raise SystemExit(_run_isolated(parser.parse_args().limit))

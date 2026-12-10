@@ -12,6 +12,7 @@ import time
 import pymysql
 
 from scraper import pipeline
+from scraper.errors import is_transient
 from scraper.models.job import NormalizedJob
 from scraper.panel import store
 from scraper.panel.approval import ApprovalError, approve_quarantine_item
@@ -37,19 +38,21 @@ def _run_source(run: dict, raw_path, processed_path) -> dict[str, int]:
         raise RuntimeError("A fonte foi desligada antes da execução.")
 
     now = utc_now()
-    result = pipeline.process_source(
-        adapter, pipeline.load_url_filters(), now, raw_path=raw_path
-    )
+    filters = pipeline.load_url_filters()
+    result = pipeline.process_source(adapter, filters, now, raw_path=raw_path)
     try:
         persist_jobs(processed_path, result.valid_jobs, NormalizedJob, seen_at=now)
     except StorageError as err:
         print(f"Storage error (processed): {err}")
-    saved = persist_jobs_to_mysql(result.valid_jobs, raise_on_error=True)
+    saved = persist_jobs_to_mysql(
+        result.valid_jobs, raise_on_error=True, unverified_urls=filters.unverified_urls
+    )
     return {
         "found": result.found,
         "valid": len(result.valid_jobs),
         "invalid": result.invalid,
         "saved": saved,
+        "transient_errors": list(result.transient_errors),
     }
 
 
@@ -71,16 +74,45 @@ def execute_run(run: dict, *, client=None, gemini_client=None,
         else:
             counts = _run_source(run, raw_path, processed_path)
     except ApprovalError as err:
-        store.finish_run(run["id"], error=str(err))
-        print(f"Execução {label} falhou: {err}")
+        _finish_failed(run, label, str(err), transient=is_transient(err))
         return
     except Exception as err:  # a falha fica registrada na execução, o worker segue
-        error = safe_error(err)
-        store.finish_run(run["id"], error=error)
-        print(f"Execução {label} falhou: {error}")
+        _finish_failed(run, label, safe_error(err), transient=is_transient(err))
+        return
+    transient_errors = counts.pop("transient_errors", [])
+    if transient_errors:
+        # Parte da coleta falhou por rede/429/5xx: o resultado parcial já foi
+        # gravado, mas a execução não é "sucesso" e ganha nova tentativa.
+        _finish_failed(
+            run, label, _transient_summary(transient_errors), transient=True, counts=counts
+        )
         return
     store.finish_run(run["id"], **counts)
     print(f"Execução {label} concluída: {counts}")
+
+
+def _transient_summary(errors: list[str]) -> str:
+    shown = "; ".join(errors[:3])
+    more = f" (+{len(errors) - 3})" if len(errors) > 3 else ""
+    return f"Falha transitória em {len(errors)} requisição(ões): {shown}{more}"[:900]
+
+
+def _finish_failed(run: dict, label: str, error: str, *, transient: bool,
+                   counts: dict | None = None) -> None:
+    store.finish_run(run["id"], error=error, transient=transient, **(counts or {}))
+    print(f"Execução {label} falhou: {error}")
+    if not transient:
+        return
+    try:
+        retry = store.schedule_retry(run)
+    except Exception as err:  # não conseguir agendar não derruba o worker
+        print(f"Não foi possível agendar nova tentativa: {safe_error(err)}")
+        return
+    if retry:
+        note = (f" Nova tentativa {retry['attempt']}/{store.MAX_RETRIES} "
+                f"em {retry['minutes']} min (execução #{retry['run_id']}).")
+        store.append_run_error(run["id"], note)
+        print(note.strip())
 
 
 def run_worker(*, once: bool = False, poll_seconds: float = POLL_SECONDS,

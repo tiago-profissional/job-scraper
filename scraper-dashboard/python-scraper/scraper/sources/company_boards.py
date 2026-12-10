@@ -3,12 +3,17 @@ from collections.abc import Callable, Sequence
 
 import httpx
 
+from scraper.errors import describe_error, is_transient
+
 
 def discover_company_boards(
     source: str,
     slugs: Sequence[str],
     search: Callable[[str], dict[str, list[dict]]],
+    on_transient: Callable[[str], None] | None = None,
 ) -> list[dict]:
+    """Junta as vagas dos quadros. Falha de rede, 429 ou 5xx num quadro não some:
+    vai para `on_transient`, e os outros quadros seguem."""
     jobs = []
     seen_ids: set[tuple[str, str]] = set()
     for index, slug in enumerate(slugs):
@@ -21,9 +26,13 @@ def discover_company_boards(
                 print(f"Warning: {source} company board '{slug}' returned 404; skipping.")
             else:
                 print(f"Error fetching {source} board '{slug}': {err}")
+                if on_transient and is_transient(err):
+                    on_transient(f"{source} '{slug}': {describe_error(err)}")
             continue
         except (httpx.RequestError, RuntimeError, ValueError) as err:
             print(f"Error fetching {source} board '{slug}': {err}")
+            if on_transient and is_transient(err):
+                on_transient(f"{source} '{slug}': {describe_error(err)}")
             continue
 
         for item in response.get("jobs", []):

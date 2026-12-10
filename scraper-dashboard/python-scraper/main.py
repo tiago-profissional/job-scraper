@@ -3,6 +3,7 @@ import sys
 import pymysql
 
 from scraper.models.job import NormalizedJob
+from scraper.panel.security import safe_error
 from scraper.pipeline import build_adapters, load_url_filters, process_source
 from scraper.sources.ats_discovery import AtsDiscoveryAdapter
 from scraper.storage.json_store import (
@@ -29,11 +30,27 @@ def main() -> int:
     now = utc_now()
     filters = load_url_filters()
 
+    failures: dict[str, str] = {}
     for adapter in adapters:
         if adapter.source_slug in disabled:
             continue
-        result = process_source(adapter, filters, now)
+        try:
+            result = process_source(adapter, filters, now)
+        except Exception as err:  # uma fonte com erro não pode derrubar as outras
+            failures[adapter.source_slug] = safe_error(err)
+            print(f"Fonte {adapter.source_slug} falhou: {failures[adapter.source_slug]}")
+            continue
         total_valid_jobs.extend(result.valid_jobs)
+        if result.sent_to_review or result.rejected_quality:
+            print(
+                f"{adapter.source_slug}: qualidade -> {result.sent_to_review} em revisão, "
+                f"{result.rejected_quality} rejeitada(s)."
+            )
+        if result.transient_errors:
+            failures[adapter.source_slug] = (
+                f"{len(result.transient_errors)} falha(s) transitória(s): "
+                + "; ".join(result.transient_errors[:3])
+            )
 
     try:
         proc_res = persist_jobs(
@@ -56,8 +73,13 @@ def main() -> int:
     print(f"Enviadas para quarentena: {discovery.metrics['sent_to_quarantine']}")
     print(f"Extraídas via IA: {discovery.metrics['extracted_via_ai']}")
 
+    if failures:
+        print("\n--- Fontes com falha (as demais seguiram) ---")
+        for slug, reason in failures.items():
+            print(f"{slug}: {reason}")
+
     # Sincroniza vagas válidas e remove vagas expiradas do MySQL
-    persist_jobs_to_mysql(total_valid_jobs)
+    persist_jobs_to_mysql(total_valid_jobs, unverified_urls=filters.unverified_urls)
     try:
         return verify_jobs()  # 1 quando a trava dispara
     except pymysql.MySQLError as err:
