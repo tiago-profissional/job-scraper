@@ -13,6 +13,7 @@ from scraper.fetching.http_client import (
 )
 from scraper.fetching.serper_client import SerperSearchError, search_serper
 from scraper.models.job import RawJob
+from scraper.render.fallback import render_if_needed
 from scraper.settings import get_api_key
 from scraper.sources.base import JobSourceAdapter
 from scraper.storage.mysql_store import (
@@ -73,7 +74,9 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
             "skipped_by_cache": 0,
             "sent_to_quarantine": 0,
             "extracted_via_ai": 0,
+            "rendered_via_browser": 0,
         }
+        self.renderer = None  # só os testes trocam; padrão: fila do worker de renderização
 
     @staticmethod
     def query_for_day(day: datetime | None = None) -> str:
@@ -171,6 +174,10 @@ class AtsDiscoveryAdapter(JobSourceAdapter):
 
         if not self._is_supported_url(final_url):
             raise AtsDiscoveryError("Discovery URL redirected outside the supported ATS hosts.")
+        # Reserva: só se o httpx não trouxe o conteúdo e o domínio exige JavaScript
+        page, rendered = render_if_needed(final_url, page, renderer=self.renderer)
+        if rendered:
+            self.metrics["rendered_via_browser"] += 1
         return {"url": url, "html": page}
 
     def parse(self, item: dict) -> RawJob:

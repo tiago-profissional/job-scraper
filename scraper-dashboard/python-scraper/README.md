@@ -103,6 +103,59 @@ A quarentena guarda só a URL e um trecho do texto, então **aprovar** pede ao w
 
 Testes do painel usam um MySQL local temporário (XAMPP em 127.0.0.1, banco `tmp_painel_*`, apagado ao final) e são pulados se ele não estiver disponível.
 
+## Renderização com Playwright (Fase 4)
+
+Algumas páginas de vaga só existem depois do JavaScript. Confirmado: uma vaga em
+`jobs.ashbyhq.com` entrega ao httpx apenas "You need to enable JavaScript to run
+this app." (89 caracteres), enquanto Lever e Greenhouse entregam a vaga completa.
+Por isso o Playwright é só **reserva**: o fluxo continua httpx primeiro, e o
+navegador entra apenas quando o domínio está em `RENDER_DOMAINS`
+(`scraper/render/policy.py`, hoje só `ashbyhq.com`) e a página tem menos de 400
+caracteres de texto (ou um aviso de "ative o JavaScript" numa página curta).
+Vale para a descoberta de ATS (`ats_discovery`) e para a aprovação manual da
+quarentena. Se o worker não estiver rodando, estiver bloqueado ou demorar, tudo
+segue como antes.
+
+Instalação (opcional; o `main.py`, o painel e o GitHub Actions não precisam):
+
+```bash
+pip install -r requirements-render.txt
+python -m playwright install chromium
+```
+
+Aplique **uma vez** `migrations/003_fase4_render.sql` no banco do portal (tabela
+`render_requests`) e suba o worker, que é um processo separado:
+
+```bash
+python -m scraper.render.worker            # fica esperando pedidos
+python -m scraper.render.worker --once     # esvazia a fila e sai
+```
+
+| Limite | Variável | Padrão | Máximo |
+|---|---|---|---|
+| Páginas ao mesmo tempo | `RENDER_MAX_CONCURRENT` | 2 | 4 |
+| Tempo por página | `RENDER_PAGE_TIMEOUT_S` | 20 s | 60 s |
+| Páginas por execução do worker | `RENDER_MAX_PAGES` | 50 | 500 |
+| Espera de quem pediu o resultado | `RENDER_WAIT_S` | 60 s | 300 s |
+
+Só um worker por banco (trava `GET_LOCK` do MySQL); ao iniciar ele mostra o host
+e o nome do banco, nunca a senha.
+
+Regras que o navegador segue:
+
+- Só HTTPS em `ALLOWED_DISCOVERY_DOMAINS`. O Chromium não consulta o filtro no
+  destino de um redirecionamento, então o documento principal é buscado com
+  `max_redirects=0` e cada redirecionamento é conferido **antes** de abrir o
+  destino. Iframes, imagens, fontes e mídia são bloqueados, e subrequisições
+  nunca vão para HTTP, localhost ou rede privada.
+- Login, CAPTCHA, desafio anti-bot e HTTP 401/403/429 viram `blocked`: nada é
+  resolvido, contornado nem repetido. Sem stealth, proxy, cookies guardados ou
+  User-Agent falso; um contexto novo por página.
+
+Testes: `tests/test_render_*.py` usam o Chromium local com páginas de fixture (sem
+rede) e o MySQL temporário do `conftest.py`. O teste contra o Ashby real fica
+desligado: `RUN_LIVE_RENDER=1 pytest tests/test_render_browser.py`.
+
 ## Fase 2: descoberta e memória de erros
 
 O adaptador `ats_discovery` alterna diariamente entre dorks públicos do Serper para InHire, Sólides, Lever, Ashby e Greenhouse. Ele filtra URLs já persistidas no cache ou na tabela `jobs`, valida os hosts permitidos e baixa a página com o mesmo User-Agent e circuit breaker do cliente HTTP.
@@ -187,6 +240,7 @@ python-scraper/
 │   ├── deduplication/# Algoritmos de deduplicação e fusão (merge)
 │   ├── fetching/     # Clientes HTTP resilientes (httpx)
 │   ├── models/       # Modelos de dados Pydantic (RawJob e NormalizedJob)
+│   ├── render/       # Playwright como reserva (Fase 4) e worker de renderização
 │   ├── normalization/# Limpeza de HTML, parsing de datas e enums
 │   ├── sources/      # Adaptadores específicos de cada fonte (JobSourceAdapter)
 │   ├── storage/      # Persistência segura em UTF-8 com escrita atômica

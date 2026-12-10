@@ -1,0 +1,3 @@
+# Opcional: só o worker de renderização (Fase 4) precisa disto.
+# Depois: python -m playwright install chromium
+playwright==1.65.3

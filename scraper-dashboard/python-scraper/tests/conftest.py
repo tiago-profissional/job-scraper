@@ -59,6 +59,7 @@ def temp_database():
             mysql_store._ensure_schema(cursor)
             _apply_sql_file(cursor, "001_add_jobs_category.sql")
             _apply_sql_file(cursor, "002_fase3_painel.sql")
+            _apply_sql_file(cursor, "003_fase4_render.sql")
         setup.close()
         yield name
     finally:
@@ -76,7 +77,7 @@ def db(temp_database):
     with connection.cursor() as cursor:
         for table in (
             "scraper_runs", "quarantine_jobs", "scraper_url_cache",
-            "blocked_signatures", "jobs",
+            "blocked_signatures", "jobs", "render_requests",
         ):
             cursor.execute(f"DELETE FROM {table}")
         cursor.execute("UPDATE scraper_sources SET enabled = 1")

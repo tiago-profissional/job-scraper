@@ -17,6 +17,7 @@ from scraper.models.job import NormalizedJob
 from scraper.normalization.job_normalizer import normalize_job
 from scraper.panel import store
 from scraper.panel.security import redact
+from scraper.render.fallback import render_if_needed
 from scraper.sources.ats_discovery import is_supported_discovery_url
 from scraper.storage.json_store import (
     PROCESSED_JOBS_PATH,
@@ -85,12 +86,15 @@ def approve_quarantine_item(
     *,
     client: httpx.Client | None = None,
     gemini_client=None,
+    renderer=None,
     raw_path=RAW_JOBS_PATH,
     processed_path=PROCESSED_JOBS_PATH,
 ) -> dict[str, int]:
     """Publica o item ou levanta ApprovalError. Devolve as contagens da execução."""
     url = item["url"]
     page = fetch_allowed_html(url, client=client)
+    # Reserva: página que só existe com JavaScript (domínios de RENDER_DOMAINS)
+    page, _ = render_if_needed(url, page, renderer=renderer)
 
     try:
         raw_job = extract_job_from_html(
