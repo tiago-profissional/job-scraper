@@ -21,11 +21,12 @@ Branches (cada uma parte da anterior): `feat/adzuna-nordeste` → `feat/fase3-pa
 | Item | Status |
 |---|---|
 | 14 fontes por adaptador, pipeline compartilhado | ✅ |
-| JSON: rodar duas vezes não duplica | ✅ (`merge_jobs`) |
-| MySQL: mesma vaga, mesmo conteúdo, duas vezes → 1 linha | ✅ (índice único em `content_hash`) |
-| MySQL: vaga alterada é atualizada | ❌ hoje é descartada (corrigir na Fase 2) |
-| MySQL: mesmo ID externo com texto diferente não duplica | ❌ hoje duplica (corrigir na Fase 2) |
+| `main.py` duas ou mais vezes: MySQL, cache de URLs, JSON bruto e JSON processado não duplicam | ✅ `tests/test_idempotent_collection.py` |
+| Ordem diferente, parâmetros de rastreio na URL, mesma vaga em duas fontes ou repetida no lote | ✅ |
+| JSON bruto: fonte cujo id não é `id` (ex.: Arbeitnow, `slug`) acumulava cópias quando o payload mudava | ✅ corrigido (`persist_raw` usa o id do adaptador, depois a URL) |
+| Nova gravação depois de uma falha ao gravar no MySQL | ✅ |
 | Verificação diária das vagas (remove 404/410/encerrada, trava de 20 %) | ✅ |
+| Vaga alterada atualizada no MySQL; mesmo ID externo com texto diferente | ⚠️ tratado na Fase 2 (deduplicação) |
 
 ## Fase 2: fila, retry, deduplicação, quarentena e score
 | Item | Status |
@@ -33,7 +34,7 @@ Branches (cada uma parte da anterior): `feat/adzuna-nordeste` → `feat/fase3-pa
 | Fila de execuções (`scraper_runs`) e worker único | ✅ |
 | Retry automático 5 min / 30 min / 2 h, só erro transitório (migration 004) | ❌ |
 | Fontes que engolem erro de rede e aparecem como sucesso | ❌ (Remotive, Arbeitnow, LoopCV, TheirStack, Jooble, SerpApi, quadros de empresas, ATS discovery) |
-| Deduplicação: URL canônica, ID externo, hash | ⚠️ só no JSON |
+| Deduplicação: URL canônica, ID externo, hash | ⚠️ só no JSON; no MySQL a vaga alterada é descartada e o mesmo ID externo com texto diferente duplica |
 | Deduplicação: similaridade | ❌ |
 | Quarentena (`quarantine_jobs`, assinaturas em shadow mode) | ✅ |
 | Score de qualidade (75+ publica, 50–74 revisão, <50 rejeita) | ❌ |

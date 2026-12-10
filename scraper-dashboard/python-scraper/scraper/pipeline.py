@@ -119,7 +119,10 @@ def process_source(adapter, filters: UrlFilters, now, *, raw_path=RAW_JOBS_PATH)
     print(f"Valid: {len(valid_jobs)} | Invalid in source: {len(items) - len(valid_jobs)}")
 
     try:
-        raw_res = persist_raw(raw_path, adapter.source_slug, valid_raw_items, seen_at=now)
+        raw_res = persist_raw(
+            raw_path, adapter.source_slug, valid_raw_items, seen_at=now,
+            external_id_of=adapter.source_external_id,
+        )
         print(f"raw ({adapter.source_slug}): added {raw_res['added']} / unchanged {raw_res['unchanged']}")
     except StorageError as err:
         print(f"Storage error (raw): {err}")

@@ -105,8 +105,34 @@ def _stamp(value) -> str:
     return value if isinstance(value, str) else value.isoformat()
 
 
-def persist_raw(path, source: str, items: list[dict], seen_at=None, id_key="id") -> dict[str, int]:
-    """Keep the original payloads, one record per (source, external_id)."""
+URL_KEYS = ("source_url", "url", "link", "share_link")
+
+
+def _raw_external_id(item: dict, id_key: str, external_id_of) -> str:
+    """Id estável do payload: o do adaptador, a chave `id_key`, a URL ou, por fim, um hash.
+
+    O hash do payload só serve de último recurso: se o conteúdo mudar entre duas
+    coletas, ele vira outro id e o registro duplica.
+    """
+    candidates = []
+    if external_id_of is not None:
+        candidates.append(external_id_of(item))
+    candidates.append(item.get(id_key))
+    candidates.extend(item.get(key) for key in URL_KEYS)
+    for candidate in candidates:
+        if candidate is not None and str(candidate).strip():
+            return str(candidate).strip()
+    blob = json.dumps(item, sort_keys=True, ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def persist_raw(path, source: str, items: list[dict], seen_at=None, id_key="id",
+                external_id_of=None) -> dict[str, int]:
+    """Keep the original payloads, one record per (source, external_id).
+
+    `external_id_of(item)` (normalmente `adapter.source_external_id`) diz qual é o
+    id de cada fonte; sem ele vale `id_key`, depois a URL do payload.
+    """
     stamp = _stamp(seen_at or utc_now())
     source = source.strip().lower()
     records = read_json_list(path)
@@ -114,12 +140,7 @@ def persist_raw(path, source: str, items: list[dict], seen_at=None, id_key="id")
     counts = {"added": 0, "updated": 0, "unchanged": 0}
 
     for item in items:
-        raw_id = item.get(id_key)
-        if raw_id is None:  # no id: fall back to a hash of the payload
-            blob = json.dumps(item, sort_keys=True, ensure_ascii=False)
-            external_id = "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
-        else:
-            external_id = str(raw_id).strip()
+        external_id = _raw_external_id(item, id_key, external_id_of)
 
         saved = by_key.get((source, external_id))
         if saved is None:
