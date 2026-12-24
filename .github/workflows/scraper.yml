@@ -9,6 +9,9 @@ on:
     - cron: '0 8 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # Uma coleta por vez: um push durante a rodada agendada espera, em vez de rodar junto
 # e dobrar as chamadas às APIs.
 concurrency:
@@ -50,6 +53,7 @@ jobs:
           DB_NAME: ${{ secrets.DB_NAME }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}  # só aumenta o limite de leitura das issues públicas
         run: python main.py
 
       - name: Learn job-board signatures (shadow mode)

@@ -122,6 +122,7 @@ def test_removes_dead_links_and_old_adzuna():
     assert deletes[0][1] == [0, 1, 2, 3, 4, 5]
     assert "source = 'adzuna'" in deletes[1][0] and deletes[1][1] == (45,)
     assert "source <> 'adzuna'" in sqls[0][0]
+    assert "'himalayas'" in sqls[0][0]  # os links das fontes de API/RSS não são abertos
     assert check_url.call_count == 30  # source_url igual a apply_url: um teste só
 
 
@@ -138,7 +139,7 @@ def test_brake_holds_only_the_link_removal(total, dead):
     code, deletes, _, _ = run(total=total, dead=dead)
 
     assert code == 1
-    assert len(deletes) == 1  # só a da Adzuna, por idade
+    assert len(deletes) == 2  # a da Adzuna, por idade, e a das fontes de API/RSS
     assert "source = 'adzuna'" in deletes[0][0]
 
 
@@ -165,7 +166,7 @@ def test_without_testable_jobs_still_removes_adzuna_by_age():
     code, deletes, _, _ = run(total=0, dead=0)
 
     assert code == 0
-    assert len(deletes) == 1
+    assert len(deletes) == 2
 
 
 def test_removes_job_with_dead_apply_url():

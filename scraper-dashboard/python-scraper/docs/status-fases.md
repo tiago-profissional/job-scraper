@@ -73,5 +73,5 @@ Branches (cada uma parte da anterior): `feat/adzuna-nordeste` → `feat/fase3-pa
 
 ## Fora do alcance do código (👤)
 - Chave válida do Gemini no `.env` (a atual retorna 401).
-- Migrations 002, 003 e 004 no banco real (nunca aplicadas por mim).
+- Migrations 002, 003, 004 e 005 no banco real (nunca aplicadas por mim).
 - GitHub Secrets e calibração (`steps2` etapas 25 e 26).

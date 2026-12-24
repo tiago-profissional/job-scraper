@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 import httpx
 import pymysql
+from pydantic import ValidationError
 
 from scraper.errors import describe_error, is_transient
 
@@ -13,14 +14,20 @@ from scraper.sources.arbeitnow import ArbeitnowAdapter
 from scraper.sources.ashby import AshbyAdapter
 from scraper.sources.ats_discovery import AtsDiscoveryAdapter, AtsDiscoveryError
 from scraper.sources.breezy import BreezyAdapter
+from scraper.sources.github_vagas import GithubVagasAdapter
 from scraper.sources.greenhouse import GreenhouseAdapter
+from scraper.sources.himalayas import HimalayasAdapter
+from scraper.sources.jobicy import JobicyAdapter
 from scraper.sources.jooble import JoobleAdapter
 from scraper.sources.lever import LeverAdapter
 from scraper.sources.loopcv import LoopCVAdapter
+from scraper.sources.quickin import QuickinAdapter
+from scraper.sources.remoteok import RemoteOkAdapter
 from scraper.sources.remotive import RemotiveAdapter
 from scraper.sources.serpapi import SerpApiAdapter
 from scraper.sources.smartrecruiters import SmartRecruitersAdapter
 from scraper.sources.theirstack import TheirStackAdapter
+from scraper.sources.weworkremotely import WeWorkRemotelyAdapter
 from scraper.sources.workable import WorkableAdapter
 from scraper.storage.json_store import RAW_JOBS_PATH, StorageError, persist_raw
 from scraper.fetching.http_client import hash_url
@@ -49,6 +56,12 @@ ADAPTER_CLASSES = (
     SerpApiAdapter,
     LoopCVAdapter,
     TheirStackAdapter,
+    GithubVagasAdapter,
+    JobicyAdapter,
+    RemoteOkAdapter,
+    HimalayasAdapter,
+    WeWorkRemotelyAdapter,
+    QuickinAdapter,
 )
 
 
@@ -111,6 +124,10 @@ def process_source(adapter, filters: UrlFilters, now, *, raw_path=RAW_JOBS_PATH)
             raw_job = adapter.parse(fetched_item)
         except AtsDiscoveryError as err:
             print(f"ATS discovery skipped '{item.get('url', '')}': {err}")
+            continue
+        except ValidationError as err:  # vaga sem título ou com link inválido
+            fields = sorted({str(error["loc"][0]) for error in err.errors() if error["loc"]})
+            print(f"{adapter.source_slug}: item ignorado (campo inválido: {', '.join(fields)}).")
             continue
         except httpx.HTTPError as err:  # uma vaga com erro de rede não derruba a fonte
             print(f"{adapter.source_slug}: item ignorado ({describe_error(err)}).")

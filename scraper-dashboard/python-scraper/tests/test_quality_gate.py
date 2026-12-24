@@ -20,7 +20,7 @@ PROFILES = {
     # 10+15+25+14+10+5+5+5 = 89
     "good": dict(location="Brasil", work_mode="remote", apply_url="https://remotive.com/apply",
                  published_at="2026-12-01T00:00:00Z", company="Acme", description="x" * 400),
-    # sem empresa, apply e data: 10+0+25+14+10+0+0+5 = 64
+    # sem empresa e data (o apply_url vem da própria vaga): 10+0+25+14+10+5+0+5 = 69
     "review": dict(location="Brasil", work_mode="remote", company="", description="x" * 400),
     # 5+0+0+0+10+0+0+0 = 15
     "reject": dict(title="Dev", company="", description="curta", location=None),
@@ -73,7 +73,7 @@ def test_bands_publish_review_and_reject(db, tmp_path):
     assert (result.sent_to_review, result.rejected_quality) == (1, 1)
     (row,) = review_rows(db)
     assert row[0] == "https://remotive.com/jobs/2" and row[1] == "quality_review"
-    assert row[2] == 64 and row[3] == "pending"
+    assert row[2] == 69 and row[3] == "pending"
     assert json.loads(row[4])["external_id"] == "2"
 
 
@@ -111,7 +111,7 @@ def review_rows_without_quality(db):
 def test_panel_lists_the_score_and_approval_publishes_without_download_or_gemini(client, db, tmp_path):
     collect(tmp_path, "review")
     (staged,) = client.get("/jobs/staging").json()
-    assert staged["reason"] == "quality_review" and staged["quality_score"] == 64
+    assert staged["reason"] == "quality_review" and staged["quality_score"] == 69
 
     run_id = client.post(f"/jobs/{staged['id']}/approve").json()["run_id"]
 

@@ -3,8 +3,8 @@
 Status: Implementado
 
 ## Decisão
-- **Fontes**: só rodam as 14 fontes de `ADAPTER_CLASSES`, que são as mesmas da
-  tabela `scraper_sources` (migration 002). O painel liga e desliga cada uma.
+- **Fontes**: só rodam as 20 fontes de `ADAPTER_CLASSES`, que são as mesmas da
+  tabela `scraper_sources` (migrations 002 e 005). O painel liga e desliga cada uma.
 - **Domínios das vagas**: `ALLOWED_DOMAINS` (`job_validator.py`) define, por
   fonte, em quais domínios o link da vaga pode estar. Fontes agregadoras
   (`jooble`, `serpapi`, `loopcv`, `theirstack`) usam `*`.

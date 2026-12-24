@@ -58,7 +58,8 @@ página nem chamar o Gemini. O worker de assinaturas ignora esses itens.
 `confidence`, `approved` (0 = shadow mode, 1 = vale), `created_at`.
 
 ## scraper_sources (migration 002)
-`slug` (PK), `name`, `enabled`, `updated_at`. Inclui as 14 fontes da allowlist.
+`slug` (PK), `name`, `enabled`, `updated_at`. Inclui as 20 fontes da allowlist (14 na
+migration 002 e 6 na 005).
 
 ## scraper_runs (migration 002)
 `id`, `kind` (`source` ou `approve`), `source`, `target_id` (id em

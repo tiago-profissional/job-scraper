@@ -6,7 +6,7 @@
 flowchart LR
     GH[GitHub Actions<br/>main.py] --> P
     W[Worker do painel<br/>scraper_runs] --> P
-    P[pipeline.process_source] --> A[Adaptadores<br/>14 fontes]
+    P[pipeline.process_source] --> A[Adaptadores<br/>20 fontes]
     A -->|discover / fetch / parse| N[normalize_job]
     N --> V[validate_job<br/>allowlist de domínios]
     V -->|válida| J[(MySQL jobs)]

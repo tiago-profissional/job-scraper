@@ -285,6 +285,12 @@ def normalize_job(raw: RawJob) -> NormalizedJob:
             "serpapi",
             "loopcv",
             "theirstack",
+            "github_vagas",
+            "jobicy",
+            "remoteok",
+            "himalayas",
+            "weworkremotely",
+            "quickin",
         }
         and not is_github_url(str(raw.source_url))
     ):
@@ -296,7 +302,11 @@ def normalize_job(raw: RawJob) -> NormalizedJob:
         company=clean_company(raw.company),
         description=cleaned_desc,
         apply_url=apply_url,
-        work_mode=normalize_work_mode(f"{raw.title} {raw.description}"),
+        # O que a fonte declara vale mais que palavras soltas no texto
+        work_mode=(
+            normalize_work_mode(raw.work_mode)
+            or normalize_work_mode(f"{raw.title} {raw.description}")
+        ),
         seniority=normalize_seniority(raw.title),
         employment_type=normalize_employment_type(raw.employment_type),
         technologies=normalize_technologies(f"{raw.title} {raw.description}"),

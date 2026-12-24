@@ -31,6 +31,12 @@ O `main.py` executa estes adaptadores:
 | SerpApi | `serpapi` | Requer `SERPAPI_API_KEY`. |
 | LoopCV | `loopcv` | Requer `LOOPCV_API_KEY` e `LOOPCV_LOOP_ID`. |
 | TheirStack | `theirstack` | Requer `THEIRSTACK_API_KEY`. |
+| GitHub (backend-br e frontendbr) | `github_vagas` | Issues abertas dos dois repositórios, sem chave. `GITHUB_TOKEN` é opcional. |
+| Jobicy | `jobicy` | API sem chave; vagas remotas abertas ao Brasil. |
+| Remote OK | `remoteok` | API sem chave; só as vagas que aceitam o Brasil. |
+| Himalayas | `himalayas` | API sem chave; as 100 vagas mais recentes abertas ao Brasil. |
+| We Work Remotely | `weworkremotely` | Só o RSS público. |
+| Quickin | `quickin` | API pública das páginas de carreiras; vagas no Nordeste ou remotas das empresas de `QUICKIN_COMPANIES`. |
 
 O pipeline pode limitar resultados por página ou por fonte, conforme a implementação de cada adaptador. A presença de um cliente de API no código, por si só, não significa que a fonte esteja ativa: a lista de execução está em `main.py`.
 
@@ -56,6 +62,7 @@ python -m scraper.verification.verify_jobs             # remove
 
 - Fontes que não são a Adzuna: a vaga só sai com HTTP 404, 410 ou aviso de vaga encerrada. Erro de rede, bloqueio e página ambígua mantêm a vaga.
 - Adzuna: nenhum link é aberto; saem as vagas com mais de 45 dias.
+- Jobicy, Himalayas, Remote OK, We Work Remotely e Quickin: nenhum link é aberto; a vaga sai quando a coleta passa 3 ou 7 dias sem reencontrá-la (`FEED_SOURCE_MAX_STALE_DAYS`). O prazo conta da última coleta da fonte, então uma API fora do ar não apaga nada. No Quickin ele conta por empresa: se só uma falhar, as vagas dela ficam até 10 dias (`SILENT_COMPANY_MAX_DAYS`).
 - Trava: se houver pelo menos 5 vagas fora do ar e elas passarem de 20% das testadas, nenhuma é removida pelo link e o comando termina com erro. A Adzuna continua saindo por idade.
 - Para remover mesmo assim, confira a simulação e rode com `--ignorar-trava`.
 
@@ -232,6 +239,8 @@ ADMIN_TOKEN=token_do_painel_com_24_ou_mais_caracteres
 ```
 
 Use credenciais próprias e mantenha `.env`/`.env.local` fora do controle de versão (o `.gitignore` já os ignora). As variáveis `DB_*` configuram a conexão MySQL; `DB_USE_SSL` habilita SSL no scraper quando definido como `true`. As variáveis `ADZUNA_*` são necessárias para a Adzuna. `GEMINI_API_KEY` e `SERPER_API_KEY` habilitam a descoberta e extração da Fase 2; sem elas, as fontes da Fase 1 continuam executando.
+
+Jobicy, Himalayas, Remote OK e We Work Remotely exigem que o site cite a fonte com link em cada vaga; as condições estão em [`docs/allowlist-fontes.md`](docs/allowlist-fontes.md).
 
 Os slugs de empresas dos ATS públicos ficam em `scraper/config.py`. Edite as listas `ATS_COMPANIES` para ajustar os quadros monitorados. Respostas 404 são registradas como aviso e ignoradas. O scraper envia o User-Agent `VagasNordestinasBot/1.0 (+https://vagasnordestinas.com)` e aguarda 0,5 segundo entre consultas a empresas.
 

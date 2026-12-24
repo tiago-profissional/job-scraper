@@ -15,6 +15,22 @@ NORTHEAST_STATES = (
     "Sergipe",
 )
 
+# Fontes lidas só pela API ou pelo RSS: a página da vaga nunca é aberta (os termos
+# da Jobicy e da Himalayas vetam robôs no site). A vaga sai do ar quando a coleta
+# deixa de reencontrá-la por este número de dias: 3 quando a fonte devolve a lista
+# completa, 7 quando devolve só as mais recentes.
+FEED_SOURCE_MAX_STALE_DAYS = {
+    "jobicy": 3,
+    "quickin": 3,
+    "himalayas": 7,
+    "remoteok": 7,
+    "weworkremotely": 7,
+}
+# O Quickin reúne várias empresas e o prazo dele conta por empresa. Uma empresa que
+# não traz vaga nenhuma por este número de dias (erro contínuo, página fechada ou
+# todas as vagas encerradas) deixa de segurar as vagas antigas dela.
+SILENT_COMPANY_MAX_DAYS = 10
+
 TARGET_TERMS = (
     "brazil",
     "brasil",
@@ -102,6 +118,20 @@ _TARGET_PATTERN = re.compile(
     )
     + r")(?!\w)"
 )
+
+
+_OPEN_TO_BRAZIL = re.compile(
+    r"\b(brazil|brasil|latam|latin america|america latina|south america|americas|"
+    r"worldwide|global|all locations|anywhere in the world)\b|^anywhere$"
+)
+
+
+def accepts_brazil(location: str | None) -> bool:
+    """O campo de local de uma vaga remota aceita quem mora no Brasil?
+
+    Mais estrito que matches_target_scope: "Anywhere in the US" e local vazio não valem.
+    """
+    return bool(_OPEN_TO_BRAZIL.search(_normalize_text(location or "").strip()))
 
 
 def matches_target_scope(*values: object) -> bool:

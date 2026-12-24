@@ -1,23 +1,34 @@
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 
-from scraper.config import ATS_COMPANIES
+from scraper.config import ATS_COMPANIES, NORTHEAST_ONLY_BOARDS
 from scraper.fetching.lever_client import search_lever_jobs
 from scraper.models.job import RawJob
 from scraper.sources.base import JobSourceAdapter
-from scraper.sources.company_boards import discover_company_boards
+from scraper.sources.company_boards import board_accepts, board_area, discover_company_boards
 
 
 class LeverAdapter(JobSourceAdapter):
     source_slug = "lever"
 
     def discover(self) -> list[dict]:
-        return discover_company_boards(
+        jobs = discover_company_boards(
             self.source_slug,
             ATS_COMPANIES[self.source_slug],
             search_lever_jobs,
             on_transient=self.record_transient_error,
         )
+        return [
+            job
+            for job in jobs
+            if board_accepts(
+                self.source_slug,
+                job["_board_slug"],
+                job.get("text") or "",
+                str((job.get("categories") or {}).get("location") or ""),
+                remote=job.get("workplaceType") == "remote",
+            )
+        ]
 
     def fetch(self, item: dict) -> dict:
         return item
@@ -50,10 +61,12 @@ class LeverAdapter(JobSourceAdapter):
             apply_url=item.get("applyUrl") or source_url,
             external_id=job_id,
             title=item.get("text") or item.get("title", ""),
-            company=item.get("company") or slug.replace("-", " ").title(),
+            company=NORTHEAST_ONLY_BOARDS[self.source_slug].get(slug)
+            or item.get("company")
+            or slug.replace("-", " ").title(),
             description=item.get("descriptionPlain") or item.get("description", ""),
             location=str(location),
-            location_area=[],
+            location_area=board_area(self.source_slug, slug, str(location)),
             work_mode=workplace if isinstance(workplace, str) else None,
             employment_type=categories.get("commitment"),
             published_at=published_at,

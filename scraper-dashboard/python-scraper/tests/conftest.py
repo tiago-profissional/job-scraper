@@ -61,6 +61,7 @@ def temp_database():
             _apply_sql_file(cursor, "002_fase3_painel.sql")
             _apply_sql_file(cursor, "003_fase4_render.sql")
             _apply_sql_file(cursor, "004_fase2_retry_qualidade.sql")
+            _apply_sql_file(cursor, "005_novas_fontes.sql")
         setup.close()
         yield name
     finally:
@@ -73,7 +74,7 @@ def temp_database():
 
 @pytest.fixture
 def db(temp_database):
-    """Banco temporário zerado (as 14 fontes ligadas)."""
+    """Banco temporário zerado (as 20 fontes ligadas)."""
     connection = _connect(temp_database)
     with connection.cursor() as cursor:
         for table in (

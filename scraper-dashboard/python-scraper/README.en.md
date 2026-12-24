@@ -18,6 +18,18 @@ A pipeline that collects technology job listings, converts source data to a comm
 | Workable | `workable` | Queries public job boards without an API key. |
 | Breezy HR | `breezy` | Reads the public JSON board and official job pages for descriptions. |
 | ATS discovery | `ats_discovery` | Searches public InHire, Sólides, Lever, Ashby, and Greenhouse pages; requires Serper and Gemini. |
+| Jooble | `jooble` | Requires `JOOBLE_API_KEY`. |
+| SerpApi | `serpapi` | Requires `SERPAPI_API_KEY`. |
+| LoopCV | `loopcv` | Requires `LOOPCV_API_KEY` and `LOOPCV_LOOP_ID`. |
+| TheirStack | `theirstack` | Requires `THEIRSTACK_API_KEY`. |
+| GitHub (backend-br and frontendbr) | `github_vagas` | Open issues from both repositories, no key needed. `GITHUB_TOKEN` is optional. |
+| Jobicy | `jobicy` | API without a key; remote jobs open to Brazil. |
+| Remote OK | `remoteok` | API without a key; only jobs that accept Brazil. |
+| Himalayas | `himalayas` | API without a key; the 100 most recent jobs open to Brazil. |
+| We Work Remotely | `weworkremotely` | Public RSS feed only. |
+| Quickin | `quickin` | Public careers-page API; Northeast or remote jobs from the companies in `QUICKIN_COMPANIES`. |
+
+Jobicy, Himalayas, Remote OK, and We Work Remotely require the site to credit the source with a link on every job; the conditions are in [`docs/allowlist-fontes.md`](docs/allowlist-fontes.md) (Portuguese).
 
 The pipeline may limit results per page or source, depending on each adapter's implementation. Having an API client in the code does not necessarily mean that source is active: the execution list is in `main.py`.
 
@@ -28,7 +40,7 @@ The pipeline may limit results per page or source, depending on each adapter's i
 3. The validator rejects records that do not meet the data integrity rules.
 4. Accepted raw payloads and normalized listings are merged into JSON files.
 5. Valid listings are synchronized with the MySQL `jobs` table.
-6. Stored listings are verified: non-Adzuna jobs are removed only on HTTP 404, 410 or a closed-job notice; Adzuna jobs are removed after 45 days. See the Portuguese README for the safety limit and the standalone command.
+6. Stored listings are verified. Adzuna jobs are removed after 45 days. Jobicy, Himalayas, Remote OK, We Work Remotely, and Quickin links are never opened: a job is removed when collection has not seen it for 3 or 7 days, counted from the source's last successful collection (`FEED_SOURCE_MAX_STALE_DAYS`). For Quickin the period is counted per company, and a company that returns no jobs keeps its old ones for up to 10 days (`SILENT_COMPANY_MAX_DAYS`). All other jobs are removed only on HTTP 404, 410 or a closed-job notice. See the Portuguese README for the safety limit and the standalone command.
 
 Network failures and other transient errors are not, by themselves, considered proof that a listing has expired.
 

@@ -14,14 +14,20 @@ from scraper.sources.ashby import AshbyAdapter
 from scraper.sources.ats_discovery import AtsDiscoveryAdapter
 from scraper.sources.base import JobSourceAdapter
 from scraper.sources.breezy import BreezyAdapter
+from scraper.sources.github_vagas import GithubVagasAdapter
 from scraper.sources.greenhouse import GreenhouseAdapter
+from scraper.sources.himalayas import HimalayasAdapter
+from scraper.sources.jobicy import JobicyAdapter
 from scraper.sources.jooble import JoobleAdapter
 from scraper.sources.lever import LeverAdapter
 from scraper.sources.loopcv import LoopCVAdapter
+from scraper.sources.quickin import QuickinAdapter
+from scraper.sources.remoteok import RemoteOkAdapter
 from scraper.sources.remotive import RemotiveAdapter
 from scraper.sources.serpapi import SerpApiAdapter
 from scraper.sources.smartrecruiters import SmartRecruitersAdapter
 from scraper.sources.theirstack import TheirStackAdapter
+from scraper.sources.weworkremotely import WeWorkRemotelyAdapter
 from scraper.sources.workable import WorkableAdapter
 
 SECRET = "CHAVE-SECRETA-123"
@@ -32,7 +38,8 @@ ENV = {
 FETCHING_ADAPTERS = [
     RemotiveAdapter, ArbeitnowAdapter, LoopCVAdapter, TheirStackAdapter, JoobleAdapter, SerpApiAdapter,
     AdzunaAdapter, GreenhouseAdapter, LeverAdapter, AshbyAdapter, WorkableAdapter,
-    SmartRecruitersAdapter, BreezyAdapter,
+    SmartRecruitersAdapter, BreezyAdapter, GithubVagasAdapter, JobicyAdapter, RemoteOkAdapter,
+    HimalayasAdapter, WeWorkRemotelyAdapter, QuickinAdapter,
 ]
 
 

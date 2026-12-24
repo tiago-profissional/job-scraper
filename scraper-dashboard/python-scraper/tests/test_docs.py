@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from scraper.config import ATS_COMPANIES
+from scraper.config import ATS_COMPANIES, QUICKIN_COMPANIES
 from scraper.pipeline import ADAPTER_CLASSES
 from scraper.render.policy import RENDER_DOMAINS
 from scraper.sources.ats_discovery import ALLOWED_DISCOVERY_DOMAINS
@@ -30,7 +30,7 @@ def allowlist_rows() -> dict[str, str]:
 
 def test_every_adapter_is_in_the_allowlist_doc_and_the_validator():
     slugs = {cls.source_slug for cls in ADAPTER_CLASSES}
-    assert len(slugs) == 14
+    assert len(slugs) == 20
     assert set(allowlist_rows()) == slugs
     assert slugs <= set(ALLOWED_DOMAINS)
 
@@ -52,10 +52,15 @@ def test_discovery_render_and_company_lists_are_documented():
     for companies in ATS_COMPANIES.values():
         for company in companies:
             assert company in text
+    for slug in QUICKIN_COMPANIES:
+        assert slug in text
 
 
-def test_migration_002_seeds_exactly_the_allowlisted_sources():
-    sql = read(ROOT / "migrations" / "002_fase3_painel.sql")
+def test_migrations_seed_exactly_the_allowlisted_sources():
+    sql = "".join(
+        read(ROOT / "migrations" / name)
+        for name in ("002_fase3_painel.sql", "005_novas_fontes.sql")
+    )
     seeded = set(re.findall(r"\('([a-z_]+)',\s*'", sql))
     assert seeded == {cls.source_slug for cls in ADAPTER_CLASSES}
 

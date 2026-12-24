@@ -49,11 +49,11 @@ def test_health_reports_database(client):
 
 # ---------- fontes ----------
 
-def test_lists_the_fourteen_sources(client):
+def test_lists_every_source(client):
     sources = client.get("/sources").json()
 
-    assert len(sources) == 14
-    assert {s["id"] for s in sources} >= {"adzuna", "ats_discovery", "theirstack"}
+    assert len(sources) == 20
+    assert {s["id"] for s in sources} >= {"adzuna", "ats_discovery", "theirstack", "quickin"}
     assert all(s["enabled"] and s["active_run"] is None for s in sources)
 
 
@@ -258,7 +258,7 @@ def test_metrics_summary(client, db):
 
     summary = client.get("/metrics/summary").json()
 
-    assert summary["sources"] == {"total": 14, "enabled": 13}
+    assert summary["sources"] == {"total": 20, "enabled": 19}
     assert summary["runs"]["queued"] == 1
     assert summary["quarantine"] == {"pending": 1}
     assert summary["jobs"] == {"total": 0, "by_source": {}}

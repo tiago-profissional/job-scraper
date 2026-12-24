@@ -3,8 +3,14 @@ import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from scraper.fetching.http_client import check_url_alive, is_github_issue_job_posting
+from scraper.config import NORTHEAST_ONLY_BOARDS
+from scraper.fetching.http_client import (
+    check_url_alive,
+    hash_url,
+    is_github_issue_job_posting,
+)
 from scraper.fetching.job_scope import (
+    FEED_SOURCE_MAX_STALE_DAYS,
     MAX_JOB_AGE_DAYS,
     NORTHEAST_STATES,
     matches_target_scope,
@@ -37,6 +43,12 @@ ALLOWED_DOMAINS = {
     "serpapi": ("*",),
     "loopcv": ("*",),
     "theirstack": ("*",),
+    "github_vagas": ("github.com",),
+    "jobicy": ("jobicy.com",),
+    "remoteok": ("remoteok.com",),
+    "himalayas": ("himalayas.app",),
+    "weworkremotely": ("weworkremotely.com",),
+    "quickin": ("quickin.io",),
     "github": ("github.com",),
 }
 
@@ -238,11 +250,23 @@ def validate_job(
 
     # Validação de rede (source_url + apply_url)
     # Adzuna fica de fora: são milhares de links e poucas falhas bloqueiam o domínio.
-    check_links = job.source != "adzuna" and not skip_link_check
+    # Fontes de API/RSS também: a presença na listagem já diz que a vaga está aberta.
+    # E os quadros de NORTHEAST_ONLY_BOARDS: a vaga acabou de vir da API da empresa.
+    board = (job.external_id or "").split(":")[0]
+    is_feed = (
+        job.source in FEED_SOURCE_MAX_STALE_DAYS
+        or board in NORTHEAST_ONLY_BOARDS.get(job.source, {})
+    )
+    check_links = job.source != "adzuna" and not is_feed and not skip_link_check
+    # Sem a checagem do link, uma vaga rejeitada no painel voltaria na coleta seguinte
+    if not reasons and (is_feed or job.source == "github_vagas"):
+        if hash_url(url) in (blocked_hashes or ()):
+            reasons.append("blocked_url_hash")
     if not reasons and url:
         is_github_issue = parts.hostname == "github.com" and "/issues/" in parts.path
         if is_github_issue:
-            if not is_github_issue_job_posting(url):
+            # github_vagas: a issue acabou de vir aberta da própria API do GitHub
+            if job.source != "github_vagas" and not is_github_issue_job_posting(url):
                 reasons.append("github_issue_not_valid_job")
         elif check_links:
             check_options = {}
@@ -293,6 +317,12 @@ def validate_job(
                 "serpapi",
                 "loopcv",
                 "theirstack",
+                "github_vagas",
+                "jobicy",
+                "remoteok",
+                "himalayas",
+                "weworkremotely",
+                "quickin",
             }
             and not is_github_url(url)
         ):

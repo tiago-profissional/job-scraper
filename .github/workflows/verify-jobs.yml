@@ -48,6 +48,7 @@ jobs:
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_NAME: ${{ secrets.DB_NAME }}
+          GITHUB_TOKEN: ${{ github.token }}  # só aumenta o limite de leitura das issues públicas
         run: >-
           python -m scraper.verification.verify_jobs
           ${{ inputs.simular && '--simular' || '' }}

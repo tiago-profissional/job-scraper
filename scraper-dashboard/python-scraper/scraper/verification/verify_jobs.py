@@ -4,7 +4,9 @@
 
 Fontes que não são a Adzuna: a vaga só sai quando o link confirma (HTTP 404, 410
 ou aviso de vaga encerrada). Erro de rede, bloqueio e página ambígua mantêm a
-vaga. A Adzuna não tem os links testados: sai somente por idade.
+vaga. A Adzuna não tem os links testados: sai somente por idade. As fontes de API
+ou RSS (FEED_SOURCE_MAX_STALE_DAYS) também não: a vaga sai quando a coleta deixa
+de reencontrá-la.
 
 A trava suspende apenas a remoção por link. O main.py usa estas mesmas regras.
 """
@@ -22,7 +24,12 @@ from scraper.fetching.http_client import (
     _extract_title,
     _extract_visible_text,
 )
-from scraper.fetching.job_scope import MAX_JOB_AGE_DAYS
+from scraper.fetching.github_client import github_headers
+from scraper.fetching.job_scope import (
+    FEED_SOURCE_MAX_STALE_DAYS,
+    MAX_JOB_AGE_DAYS,
+    SILENT_COMPANY_MAX_DAYS,
+)
 from scraper.storage.mysql_store import get_db_connection
 
 MAX_REMOVAL_PERCENT = 20
@@ -54,6 +61,32 @@ AGE_CONDITION = (
 )
 
 
+_FEED_SOURCES = ", ".join(f"'{source}'" for source in FEED_SOURCE_MAX_STALE_DAYS)
+_STALE_DAYS = " ".join(
+    f"WHEN '{source}' THEN {days}" for source, days in FEED_SOURCE_MAX_STALE_DAYS.items()
+)
+# "https://jobs.quickin.io/<empresa>/jobs/<id>" -> o trecho até a empresa
+_BOARD_URL = (
+    "IF({t}.source = 'quickin', SUBSTRING_INDEX(COALESCE({t}.source_url, ''), '/jobs/', 1), '')"
+)
+# O prazo conta da última coleta da própria fonte (no Quickin, da própria empresa), não
+# de hoje: se a API ficar fora do ar ou a coleta parar, nenhuma vaga é apagada por isso.
+GONE_FROM_FEED = (
+    "FROM jobs AS j JOIN ("
+    f"SELECT s.source, {_BOARD_URL.format(t='s')} AS board_url, MAX(s.fetched_at) AS last_seen "
+    f"FROM jobs AS s WHERE s.source IN ({_FEED_SOURCES}) GROUP BY s.source, board_url"
+    f") AS latest ON latest.source = j.source AND latest.board_url = {_BOARD_URL.format(t='j')} "
+    "JOIN ("
+    "SELECT source, MAX(fetched_at) AS last_seen FROM jobs "
+    f"WHERE source IN ({_FEED_SOURCES}) GROUP BY source"
+    ") AS latest_source ON latest_source.source = j.source "
+    "WHERE j.fetched_at < DATE_SUB(latest.last_seen, "
+    f"INTERVAL CASE j.source {_STALE_DAYS} END DAY) "
+    "OR j.fetched_at < DATE_SUB(latest_source.last_seen, "
+    f"INTERVAL {SILENT_COMPANY_MAX_DAYS} DAY)"
+)
+
+
 def _plain_text(value: str) -> str:
     return re.sub(r"\s+", " ", unescape(value)).strip().lower()
 
@@ -64,7 +97,7 @@ def _check_github_issue(url: str) -> str | None:
     response = httpx.get(
         f"https://api.github.com/repos/{owner}/{repo}/issues/{number}",
         timeout=8.0,
-        headers=DEFAULT_HEADERS,
+        headers=github_headers(),
     )
     if response.status_code in GONE_STATUS_CODES:
         return f"http_{response.status_code}"
@@ -124,26 +157,28 @@ def _check_job(row: tuple) -> str | None:
     return None
 
 
-def _load_jobs() -> tuple[list[tuple], int]:
-    """Vagas a testar por link e quantas da Adzuna passaram da idade."""
+def _load_jobs() -> tuple[list[tuple], int, int]:
+    """Vagas a testar por link, quantas da Adzuna passaram da idade e quantas saíram da API/RSS."""
     connection = get_db_connection()
     try:
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT id, title, source, source_url, apply_url, description "
-                "FROM jobs WHERE source <> 'adzuna'"
+                f"FROM jobs WHERE source <> 'adzuna' AND source NOT IN ({_FEED_SOURCES})"
             )
             rows = [row for row in cursor.fetchall() if _job_links(row)]
             cursor.execute(
                 f"SELECT COUNT(*) FROM jobs WHERE {AGE_CONDITION}", (MAX_JOB_AGE_DAYS,)
             )
             old_adzuna = cursor.fetchone()[0]
+            cursor.execute(f"SELECT COUNT(*) {GONE_FROM_FEED}")
+            gone_from_feed = cursor.fetchone()[0]
     finally:
         connection.close()
-    return rows, old_adzuna
+    return rows, old_adzuna, gone_from_feed
 
 
-def _delete_jobs(dead_ids: list[int]) -> tuple[int, int]:
+def _delete_jobs(dead_ids: list[int]) -> tuple[int, int, int]:
     connection = get_db_connection()
     try:
         with connection.cursor() as cursor:
@@ -154,14 +189,16 @@ def _delete_jobs(dead_ids: list[int]) -> tuple[int, int]:
                 removed_by_link = cursor.rowcount
             cursor.execute(f"DELETE FROM jobs WHERE {AGE_CONDITION}", (MAX_JOB_AGE_DAYS,))
             removed_by_age = cursor.rowcount
+            cursor.execute(f"DELETE j {GONE_FROM_FEED}")
+            removed_from_feed = cursor.rowcount
     finally:
         connection.close()
-    return removed_by_link, removed_by_age
+    return removed_by_link, removed_by_age, removed_from_feed
 
 
 def verify_jobs(simulate: bool = False, ignore_brake: bool = False) -> int:
     """Retorna o código de saída: 0 em caso de sucesso, 1 se a trava disparar."""
-    rows, old_adzuna = _load_jobs()
+    rows, old_adzuna, gone_from_feed = _load_jobs()
 
     # A conexão fica fechada durante os testes, que podem demorar
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
@@ -175,6 +212,7 @@ def verify_jobs(simulate: bool = False, ignore_brake: bool = False) -> int:
 
     print(f"Links testados: {len(rows)} vagas, {len(dead_ids)} fora do ar.")
     print(f"Adzuna com mais de {MAX_JOB_AGE_DAYS} dias: {old_adzuna}.")
+    print(f"Fora da listagem da API/RSS: {gone_from_feed}.")
 
     over_limit = (
         len(dead_ids) >= MIN_DEAD_FOR_BRAKE
@@ -194,12 +232,15 @@ def verify_jobs(simulate: bool = False, ignore_brake: bool = False) -> int:
 
     if simulate:
         print(
-            f"Simulação: nada foi removido (sairiam {len(dead_ids)} pelo link "
-            f"e {old_adzuna} por idade)."
+            f"Simulação: nada foi removido (sairiam {len(dead_ids)} pelo link, "
+            f"{old_adzuna} por idade e {gone_from_feed} fora da listagem)."
         )
     else:
-        removed_by_link, removed_by_age = _delete_jobs(dead_ids)
-        print(f"Removidas: {removed_by_link} pelo link e {removed_by_age} por idade.")
+        removed_by_link, removed_by_age, removed_from_feed = _delete_jobs(dead_ids)
+        print(
+            f"Removidas: {removed_by_link} pelo link, {removed_by_age} por idade "
+            f"e {removed_from_feed} fora da listagem."
+        )
     return 1 if braked else 0
 
 
