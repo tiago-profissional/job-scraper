@@ -35,6 +35,22 @@ def test_new_job_is_inserted_and_identical_rerun_only_renews_fetched_at(db):
     assert rows(db, "fetched_at")[0][0].year == 2026 and rows(db, "fetched_at")[0][0].month == 6
 
 
+def test_stored_jobs_without_content_hash_do_not_block_the_batch(db):
+    # Vagas gravadas por versões antigas têm content_hash vazio no banco real
+    persist_jobs_to_mysql([make_job("1"), make_job("2", title="Analista de Dados")])
+    with db.cursor() as cursor:
+        cursor.execute("UPDATE jobs SET content_hash = NULL")
+
+    result = persist_jobs_detailed(
+        [make_job("1"), make_job("2", title="Analista de Dados", description=DESCRIPTION + " Novo."),
+         make_job("3", title="Vendedor")],
+        raise_on_error=True,
+    )
+
+    assert (result.inserted, result.updated, result.unchanged) == (1, 1, 1)
+    assert len(rows(db)) == 3
+
+
 def test_level1_external_id_updates_a_changed_job_in_place(db):
     persist_jobs_to_mysql([make_job("7")])
     job_id = rows(db)[0][0]

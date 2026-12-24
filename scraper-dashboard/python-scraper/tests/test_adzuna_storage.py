@@ -67,7 +67,7 @@ def test_saves_without_area_before_the_migration():
 
 def stored_row(job_id, external_id, title="ENFERMEIRO", hash_value="hash-antigo"):
     return (job_id, "adzuna", f"https://www.adzuna.com.br/details/{external_id}", external_id,
-            title, "Acme", "Recife", "Pernambuco", hash_value)
+            title, "Acme", "Recife", "Pernambuco", hash_value, None)
 
 
 def test_skips_repeated_job_in_the_batch_and_in_the_database():

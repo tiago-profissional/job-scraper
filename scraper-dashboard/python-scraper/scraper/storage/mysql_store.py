@@ -510,16 +510,19 @@ def _plan_changes(cursor, jobs: list[NormalizedJob]):
     Níveis de deduplicação: ID externo da fonte, URL canônica, content_hash e
     similaridade (ver deduplication.deduplicator.JobIndex).
     """
+    # A descrição só vem nas vagas antigas sem content_hash, para calcular o hash delas
     cursor.execute(
-        "SELECT id, source, source_url, external_id, title, company, city, state, content_hash "
-        "FROM jobs"
+        "SELECT id, source, source_url, external_id, title, company, city, state, content_hash, "
+        "IF(COALESCE(content_hash, '') = '', description, NULL) FROM jobs"
     )
     index = JobIndex()
     for row in cursor.fetchall():
-        job_id, source, url, external_id, title, company, city, state, stored_hash = row
+        (job_id, source, url, external_id, title, company, city, state, stored_hash,
+         description) = row
         stored = SimpleNamespace(
             source=source, source_url=url, external_id=external_id, title=title,
-            company=company, city=city, state=state, content_hash=stored_hash or None,
+            company=company, description=description, city=city, state=state,
+            content_hash=stored_hash or None,
         )
         stored.content_hash = stored_hash or content_hash(stored)
         index.add(entry_for(stored, ref=job_id))
