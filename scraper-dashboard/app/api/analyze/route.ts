@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 
+import { isAuthorized } from '@/lib/api-auth';
+
 // Interface do payload de análise
 interface AnalyzeRequest {
   resumeText: string;
@@ -7,13 +9,22 @@ interface AnalyzeRequest {
 }
 
 export async function POST(request: Request) {
+  // Cada chamada gasta cota da IA: só com o segredo do servidor.
+  if (!isAuthorized(request)) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
+
   try {
     const body: AnalyzeRequest = await request.json();
     const { resumeText, jobDescription } = body;
 
-    if (!resumeText || !jobDescription) {
+    if (
+      typeof resumeText !== 'string' || typeof jobDescription !== 'string' ||
+      !resumeText || !jobDescription ||
+      resumeText.length > 60_000 || jobDescription.length > 20_000
+    ) {
       return NextResponse.json(
-        { error: 'Currículo e descrição da vaga são obrigatórios.' },
+        { error: 'Currículo e descrição da vaga são obrigatórios e têm limite de tamanho.' },
         { status: 400 }
       );
     }
@@ -39,10 +50,13 @@ export async function POST(request: Request) {
 
     // Exemplo usando chamada REST padrão para a API da Gemini ou OpenAI
     const aiResponse = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': process.env.GEMINI_API_KEY ?? '',
+        },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
