@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 
-export async function POST(request: Request) {
-  const authHeader = request.headers.get('authorization');
+import { isAuthorized } from '@/lib/api-auth';
 
+export async function POST(request: Request) {
   // Valida o segredo compartilhado entre o GitHub Actions e a Vercel
-  if (authHeader !== `Bearer ${process.env.SCRAPER_API_SECRET}`) {
+  if (!isAuthorized(request)) {
     return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
   }
 
